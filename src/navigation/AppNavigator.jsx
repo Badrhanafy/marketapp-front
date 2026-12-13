@@ -1,9 +1,9 @@
 
 import React from "react";
-import {
-  NavigationContainer,
-  createNavigationContainerRef,
-} from "@react-navigation/native";
+import { NavigationContainer } from "@react-navigation/native";
+import { navigationRef } from "./RootNavigation";
+
+
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 
 import { useAuth } from "../context/AuthContext";
@@ -23,13 +23,14 @@ import ProductDetailsScreen from "../screens/products/ProductDetailsScreen";
 import WelcomeScreen from "../screens/auth/Welcomscreens";
 import ChatListScreen from "../screens/chat/ChatListScreen";
 import ChatScreen from "../screens/chat/ChatScreen";
+import ProfileScreen from "../screens/profile/ProfileScreen";
 import FloatingChatButton from "../components/FloatingChatButton";
 import PublicProfileScreen from "../screens/profile/PublicProfileScreen";
 
 const Stack = createNativeStackNavigator();
 
-export const navigationRef = createNavigationContainerRef();
 
+export { navigationRef };
 // Deep Linking configuration
 const linking = {
   prefixes: [
@@ -73,7 +74,7 @@ const AppStack = () => {
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       <Stack.Screen name="MainTabs" component={MainTabs} />
-
+      <Stack.Screen name="Profile" component={ProfileScreen} />
       <Stack.Screen
         name="PublicProfile"
         component={PublicProfileScreen}

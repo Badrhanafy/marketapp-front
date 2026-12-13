@@ -1,4 +1,3 @@
-
 import React, {
   forwardRef,
   memo,
@@ -24,17 +23,20 @@ import {
   useWindowDimensions,
 } from "react-native";
 
+import { LinearGradient } from "expo-linear-gradient";
 import axios from "axios";
+
+import { navigateFromSlider } from "../../navigation/sliderNavigation";
 import { API_URL } from "../../constants/config";
 
 // =====================================================
 // CONFIG
 // =====================================================
 
-const GREEN_BANNER = "#1F7A45";
 const WHITE = "#FFFFFF";
 const YELLOW = "#FFD21F";
 const INK = "#14201A";
+const BANNER_BG = "#1F7A45"; // fallback tint before image loads
 
 const RTL = I18nManager.isRTL;
 
@@ -43,10 +45,18 @@ const SLIDE_GAP = 12;
 const BANNER_HEIGHT = 150;
 const SLIDE_DURATION = 5000;
 const LIST_VERTICAL_PAD = 8;
+const CARD_RADIUS = 22;
+
+// Scrim strength — tweak once, applies to every slide.
+const SCRIM_COLORS = [
+  "rgba(0,0,0,0.68)",
+  "rgba(0,0,0,0.34)",
+  "rgba(0,0,0,0.05)",
+];
+const SCRIM_LOCATIONS = [0, 0.55, 1];
 
 // =====================================================
-// MODULE CACHE
-// Shared across component remounts
+// MODULE CACHE — shared across remounts
 // =====================================================
 
 let slidersCache = null;
@@ -63,24 +73,18 @@ const formatSlides = (data) => {
     title: item.title || "",
     cta: item.cta || "",
     route: item.route || null,
+    routeParams: item.route_params || {},
   }));
 };
 
 const getSliders = async () => {
-  if (slidersCache !== null) {
-    return slidersCache;
-  }
+  if (slidersCache !== null) return slidersCache;
 
   if (!slidersRequest) {
     slidersRequest = axios
-      .get(`${API_URL}/sliders`, {
-        timeout: 15000,
-      })
+      .get(`${API_URL}/sliders`, { timeout: 15000 })
       .then((response) => {
-        const formatted = formatSlides(
-          response.data?.sliders
-        );
-
+        const formatted = formatSlides(response.data?.sliders);
         slidersCache = formatted;
         return formatted;
       })
@@ -89,7 +93,6 @@ const getSliders = async () => {
           "BANNER SLIDERS ERROR:",
           error.response?.data || error.message
         );
-
         return [];
       })
       .finally(() => {
@@ -100,14 +103,9 @@ const getSliders = async () => {
   return slidersRequest;
 };
 
-// =====================================================
-// PRELOAD IMAGES
-// =====================================================
-
 const preloadImages = (slides) => {
   slides.forEach((slide) => {
     if (!slide.image?.uri) return;
-
     Image.prefetch(slide.image.uri).catch(() => {});
   });
 };
@@ -121,31 +119,47 @@ const Dots = memo(function Dots({ count, scrollX, step }) {
 
   useEffect(() => {
     const id = scrollX.addListener(({ value }) => {
-      const next = Math.max(
-        0,
-        Math.min(count - 1, Math.round(value / step))
-      );
-
-      setActive((previous) =>
-        previous === next ? previous : next
-      );
+      const next = Math.max(0, Math.min(count - 1, Math.round(value / step)));
+      setActive((prev) => (prev === next ? prev : next));
     });
-
     return () => scrollX.removeListener(id);
   }, [scrollX, step, count]);
 
   return (
     <View style={styles.dotsRow} pointerEvents="none">
-      {Array.from({ length: count }).map((_, index) => (
-        <View
-          key={index}
-          style={[
-            styles.dot,
-            index === active && styles.dotActive,
-          ]}
-        />
+      {Array.from({ length: count }).map((_, i) => (
+        <View key={i} style={[styles.dot, i === active && styles.dotActive]} />
       ))}
     </View>
+  );
+});
+
+// =====================================================
+// SCRIM — half-dark, directional (dark on text side)
+// =====================================================
+
+const Scrim = memo(function Scrim() {
+  return (
+    <>
+      {/* Primary directional scrim: strong on text side, clear on image side */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={SCRIM_COLORS}
+        locations={SCRIM_LOCATIONS}
+        start={{ x: RTL ? 1 : 0, y: 0.5 }}
+        end={{ x: RTL ? 0 : 1, y: 0.5 }}
+        style={StyleSheet.absoluteFill}
+      />
+      {/* Bottom shelf: guarantees contrast behind the CTA row */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={["rgba(0,0,0,0.0)", "rgba(0,0,0,0.42)"]}
+        locations={[0.55, 1]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
+        style={StyleSheet.absoluteFill}
+      />
+    </>
   );
 });
 
@@ -176,7 +190,6 @@ const Slide = memo(function Slide({
         outputRange: [0.82, 1, 0.82],
         extrapolate: "clamp",
       }),
-
       transform: [
         {
           scale: scrollX.interpolate({
@@ -189,16 +202,12 @@ const Slide = memo(function Slide({
     };
   }, [index, step, scrollX]);
 
+  const hasImage = !!slide.image && !imageError;
+
   return (
-    <Animated.View
-      style={[
-        styles.card,
-        { width },
-        animatedStyle,
-      ]}
-    >
+    <Animated.View style={[styles.card, { width }, animatedStyle]}>
       <View style={styles.cardInner}>
-        {!!slide.image && !imageError && (
+        {hasImage ? (
           <Image
             source={slide.image}
             style={StyleSheet.absoluteFill}
@@ -206,24 +215,21 @@ const Slide = memo(function Slide({
             fadeDuration={0}
             onError={() => setImageError(true)}
           />
+        ) : (
+          <View style={[StyleSheet.absoluteFill, styles.cardFallback]} />
         )}
 
-        <View style={styles.imageOverlay} />
+        {/* Half-dark scrim so text always reads over the photo */}
+        <Scrim />
 
         <View style={styles.bannerText}>
           {!!slide.eyebrow && (
-            <Text
-              style={styles.bannerEyebrow}
-              numberOfLines={1}
-            >
+            <Text style={styles.bannerEyebrow} numberOfLines={1}>
               {slide.eyebrow}
             </Text>
           )}
 
-          <Text
-            style={styles.bannerTitle}
-            numberOfLines={3}
-          >
+          <Text style={styles.bannerTitle} numberOfLines={3}>
             {slide.title}
           </Text>
 
@@ -233,9 +239,7 @@ const Slide = memo(function Slide({
               style={styles.bannerCta}
               onPress={() => onCtaPress(slide)}
             >
-              <Text style={styles.bannerCtaText}>
-                {slide.cta}
-              </Text>
+              <Text style={styles.bannerCtaText}>{slide.cta}</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -243,6 +247,12 @@ const Slide = memo(function Slide({
     </Animated.View>
   );
 });
+
+// =====================================================
+// SEPARATOR
+// =====================================================
+
+const Separator = memo(() => <View style={{ width: SLIDE_GAP }} />);
 
 // =====================================================
 // BANNER SLIDER
@@ -277,13 +287,10 @@ const BannerSlider = forwardRef(function BannerSlider(
 
     const load = async () => {
       const data = await getSliders();
-
       if (!mountedRef.current) return;
 
       setApiSlides(data);
       setLoading(false);
-
-      // Preload images without blocking rendering
       preloadImages(data);
     };
 
@@ -291,7 +298,6 @@ const BannerSlider = forwardRef(function BannerSlider(
 
     return () => {
       mountedRef.current = false;
-
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -304,9 +310,7 @@ const BannerSlider = forwardRef(function BannerSlider(
   // ===================================================
 
   const slides = useMemo(() => {
-    if (apiSlides.length > 0) {
-      return apiSlides;
-    }
+    if (apiSlides.length > 0) return apiSlides;
 
     return (fallbackSlides || []).map((slide) => ({
       key: String(slide.key),
@@ -316,6 +320,7 @@ const BannerSlider = forwardRef(function BannerSlider(
       title: slide.title || "",
       cta: slide.cta || "",
       route: slide.route || null,
+      routeParams: slide.routeParams || {},
     }));
   }, [apiSlides, fallbackSlides]);
 
@@ -332,17 +337,12 @@ const BannerSlider = forwardRef(function BannerSlider(
 
   const scheduleNext = useCallback(() => {
     clearTimer();
-
-    if (slides.length <= 1 || pausedRef.current) {
-      return;
-    }
+    if (slides.length <= 1 || pausedRef.current) return;
 
     timerRef.current = setTimeout(() => {
       if (pausedRef.current) return;
 
-      const next =
-        (activeRef.current + 1) % slides.length;
-
+      const next = (activeRef.current + 1) % slides.length;
       listRef.current?.scrollToOffset({
         offset: next * step,
         animated: true,
@@ -354,10 +354,7 @@ const BannerSlider = forwardRef(function BannerSlider(
   }, [slides.length, step, clearTimer]);
 
   useEffect(() => {
-    if (!loading) {
-      scheduleNext();
-    }
-
+    if (!loading) scheduleNext();
     return clearTimer;
   }, [loading, scheduleNext, clearTimer]);
 
@@ -372,7 +369,6 @@ const BannerSlider = forwardRef(function BannerSlider(
         pausedRef.current = true;
         clearTimer();
       },
-
       resume: () => {
         pausedRef.current = false;
         scheduleNext();
@@ -388,26 +384,15 @@ const BannerSlider = forwardRef(function BannerSlider(
   const onScroll = useMemo(
     () =>
       Animated.event(
-        [
-          {
-            nativeEvent: {
-              contentOffset: {
-                x: scrollX,
-              },
-            },
-          },
-        ],
+        [{ nativeEvent: { contentOffset: { x: scrollX } } }],
         {
           useNativeDriver: true,
-
           listener: (event) => {
             activeRef.current = Math.max(
               0,
               Math.min(
                 slides.length - 1,
-                Math.round(
-                  event.nativeEvent.contentOffset.x / step
-                )
+                Math.round(event.nativeEvent.contentOffset.x / step)
               )
             );
           },
@@ -422,22 +407,14 @@ const BannerSlider = forwardRef(function BannerSlider(
 
   const onMomentumScrollEnd = useCallback(
     (event) => {
-      const index = Math.round(
-        event.nativeEvent.contentOffset.x / step
-      );
-
-      activeRef.current = Math.max(
-        0,
-        Math.min(slides.length - 1, index)
-      );
-
+      const index = Math.round(event.nativeEvent.contentOffset.x / step);
+      activeRef.current = Math.max(0, Math.min(slides.length - 1, index));
       scheduleNext();
     },
     [step, slides.length, scheduleNext]
   );
 
   const onScrollEndDrag = useCallback(() => {
-    // Restart timer if the user stops dragging without momentum
     scheduleNext();
   }, [scheduleNext]);
 
@@ -451,12 +428,9 @@ const BannerSlider = forwardRef(function BannerSlider(
         onCtaPress(slide);
         return;
       }
-
-      if (slide.route && navigation) {
-        navigation.navigate(slide.route);
-      }
+      navigateFromSlider(slide);
     },
-    [navigation, onCtaPress]
+    [onCtaPress]
   );
 
   // ===================================================
@@ -477,37 +451,22 @@ const BannerSlider = forwardRef(function BannerSlider(
     [slideWidth, step, scrollX, handleCtaPress]
   );
 
-  const keyExtractor = useCallback(
-    (item) => item.key,
-    []
-  );
+  const keyExtractor = useCallback((item) => item.key, []);
 
   const getItemLayout = useCallback(
-    (_, index) => ({
-      length: step,
-      offset: step * index,
-      index,
-    }),
+    (_, index) => ({ length: step, offset: step * index, index }),
     [step]
   );
 
   // ===================================================
-  // LOADING
+  // LOADING / EMPTY
   // ===================================================
 
   if (loading && !slides.length) {
     return (
-      <View
-        style={[
-          styles.loadingWrap,
-          { paddingHorizontal: PAGE_PADDING },
-        ]}
-      >
+      <View style={[styles.loadingWrap, { paddingHorizontal: PAGE_PADDING }]}>
         <View style={[styles.cardInner, styles.loadingCard]}>
-          <ActivityIndicator
-            size="large"
-            color={WHITE}
-          />
+          <ActivityIndicator size="large" color={WHITE} />
         </View>
       </View>
     );
@@ -550,19 +509,11 @@ const BannerSlider = forwardRef(function BannerSlider(
       />
 
       {slides.length > 1 && (
-        <Dots
-          count={slides.length}
-          scrollX={scrollX}
-          step={step}
-        />
+        <Dots count={slides.length} scrollX={scrollX} step={step} />
       )}
     </View>
   );
 });
-
-const Separator = memo(() => (
-  <View style={{ width: SLIDE_GAP }} />
-));
 
 export default memo(BannerSlider);
 
@@ -579,13 +530,9 @@ const SOFT_SHADOW = {
 };
 
 const styles = StyleSheet.create({
-  wrap: {
-    marginTop: 0,
-  },
+  wrap: { marginTop: 0 },
 
-  loadingWrap: {
-    paddingVertical: LIST_VERTICAL_PAD,
-  },
+  loadingWrap: { paddingVertical: LIST_VERTICAL_PAD },
 
   listContent: {
     paddingHorizontal: PAGE_PADDING,
@@ -594,17 +541,21 @@ const styles = StyleSheet.create({
 
   card: {
     height: BANNER_HEIGHT,
-    borderRadius: 22,
-    backgroundColor: GREEN_BANNER,
+    borderRadius: CARD_RADIUS,
+    backgroundColor: BANNER_BG,
     ...SOFT_SHADOW,
   },
 
   cardInner: {
     flex: 1,
-    borderRadius: 22,
+    borderRadius: CARD_RADIUS,
     overflow: "hidden",
-    backgroundColor: GREEN_BANNER,
+    backgroundColor: BANNER_BG,
     justifyContent: "center",
+  },
+
+  cardFallback: {
+    backgroundColor: BANNER_BG,
   },
 
   loadingCard: {
@@ -612,16 +563,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
 
-  imageOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(0,0,0,0.22)",
-  },
-
   bannerText: {
     flex: 1,
     width: "100%",
     justifyContent: "center",
     paddingHorizontal: 18,
+    paddingVertical: 12,
     alignItems: RTL ? "flex-end" : "flex-start",
   },
 
@@ -629,7 +576,10 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "800",
     letterSpacing: 0.8,
-    color: "rgba(255,255,255,0.85)",
+    color: WHITE,
+    textShadowColor: "rgba(0,0,0,0.45)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
   },
 
   bannerTitle: {
@@ -639,8 +589,11 @@ const styles = StyleSheet.create({
     lineHeight: 26,
     letterSpacing: -0.4,
     color: WHITE,
-    maxWidth: "70%",
+    maxWidth: "72%",
     textAlign: RTL ? "right" : "left",
+    textShadowColor: "rgba(0,0,0,0.55)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
   },
 
   bannerCta: {
@@ -652,6 +605,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: YELLOW,
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
 
   bannerCtaText: {
@@ -673,7 +631,7 @@ const styles = StyleSheet.create({
     width: 5,
     height: 5,
     borderRadius: 3,
-    backgroundColor: "rgba(255,255,255,0.5)",
+    backgroundColor: "rgba(255,255,255,0.55)",
   },
 
   dotActive: {

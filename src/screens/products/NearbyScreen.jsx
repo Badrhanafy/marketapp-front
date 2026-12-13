@@ -9,7 +9,6 @@ import React, {
 import {
   ActivityIndicator,
   Alert,
-  Dimensions,
   FlatList,
   Image,
   Platform,
@@ -49,6 +48,7 @@ import {
 } from "lucide-react-native";
 
 import api from "../../api/client";
+import { media_URL } from "../../constants/config";
 import useUserLocation from "../../hooks/useUserLocation";
 import { useResponsiveLayout } from "../../hooks/useResponsiveLayout";
 
@@ -58,7 +58,6 @@ import { useResponsiveLayout } from "../../hooks/useResponsiveLayout";
 const PRIMARY = "#2563EB";
 const PRIMARY_DARK = "#1D4ED8";
 const PRIMARY_DEEP = "#0A2E9E";
-const SKY = "#38A3FF";
 const BLUE_SOFT = "#EFF6FF";
 const BLUE_TINT = "#DBEAFE";
 
@@ -82,21 +81,17 @@ const FAR_INK = "#92400E";
    RADIUS MODEL
    ────────────────────────────────────────────────────────────── */
 const DEFAULT_RADIUS = 20;
-const FAR_THRESHOLD_KM = 100; // products above this are "far"
-const ALL_DISTANCES = "all"; // sentinel: unbounded search
+const FAR_THRESHOLD_KM = 100;
+const ALL_DISTANCES = "all";
 const RADIUS_OPTIONS = [5, 10, 20, 50, 100, ALL_DISTANCES];
 
 const isAllDistances = (r) => r === ALL_DISTANCES;
 
-/** Numeric radius for backend filtering (0 = unbounded). */
 const numericRadius = (r) =>
   isAllDistances(r) ? 0 : Number(r) || DEFAULT_RADIUS;
 
-/** UI label. */
-const formatRadius = (r) =>
-  isAllDistances(r) ? "All" : String(r);
+const formatRadius = (r) => (isAllDistances(r) ? "All" : String(r));
 
-/** Backend query params for the current mode. */
 const buildRequestParams = (loc, r) => {
   const params = {
     latitude: loc.latitude,
@@ -105,9 +100,7 @@ const buildRequestParams = (loc, r) => {
   if (!isAllDistances(r)) {
     params.radius = numericRadius(r);
   }
-  // In "all" mode we intentionally omit `radius` so the backend
-  // returns everything. If your API requires the param, use a
-  // planet-sized value instead: params.radius = 100000;
+  // "all" mode omits `radius`. If your API requires it, use e.g. 100000.
   return params;
 };
 
@@ -123,28 +116,59 @@ const getProductFlags = (product) => {
 
 /* ──────────────────────────────────────────────────────────────
    LAYOUT
+   The map fills everything under the radius bar; the sheet floats
+   on top of it. The sheet starts COLLAPSED (just the handle + title)
+   so the map gets the whole screen.
    ────────────────────────────────────────────────────────────── */
-const MAP_MIN_HEIGHT = 150;
-const MAP_MAX_HEIGHT = Dimensions.get("window").height * 0.55;
-
-const SNAP_COLLAPSED = 0.30;
-const SNAP_MID = 0.55;
+const SNAP_COLLAPSED = 0.17;
+const SNAP_MID = 0.45;
 const SNAP_EXPANDED = 0.85;
 const SNAPS = [SNAP_COLLAPSED, SNAP_MID, SNAP_EXPANDED];
+
+/* Pin image loading */
+const PIN_IMAGE_CONCURRENCY = 4;
+const PIN_IMAGE_TIMEOUT_MS = 12000;
+const PIN_IMAGE_MAX_BYTES = 3 * 1024 * 1024;
+const PIN_CACHE_LIMIT = 120;
 
 /* ──────────────────────────────────────────────────────────────
    HELPERS
    ────────────────────────────────────────────────────────────── */
+const stripSlash = (s) => (s?.endsWith("/") ? s.slice(0, -1) : s || "");
+
+const isAbsoluteUrl = (s) => /^https?:\/\//i.test(String(s || ""));
+
+const fixHost = (u) =>
+  String(u)
+    .replace("localhost", "192.168.8.5")
+    .replace("127.0.0.1", "192.168.8.8");
+
+/** Same strategy as Home/Products screens (media_URL), with fallbacks. */
 const resolveMediaUrl = (media) => {
-  if (!media?.path) return null;
-  const raw = media.path;
-  if (raw.startsWith("http://") || raw.startsWith("https://")) return raw;
-  const base = api?.defaults?.baseURL?.replace(/\/api\/?$/, "") || "";
-  const cleaned = String(raw).replace(/^\/?storage\//, "");
-  return `${base}/storage/${cleaned}`;
+  if (!media) return null;
+
+  if (media.path) {
+    const raw = String(media.path);
+    if (isAbsoluteUrl(raw)) return fixHost(raw);
+
+    const cleaned = raw.replace(/^\/+/, "").replace(/^storage\//, "");
+    const base =
+      stripSlash(media_URL) ||
+      (api?.defaults?.baseURL || "").replace(/\/api\/?$/, "");
+    return fixHost(`${stripSlash(base)}/storage/${cleaned}`);
+  }
+
+  if (media.url && isAbsoluteUrl(media.url)) return fixHost(media.url);
+
+  return null;
 };
 
-const getProductImage = (p) => resolveMediaUrl(p?.media?.[0]);
+const getProductImage = (p) => {
+  const media = p?.media;
+  if (!Array.isArray(media) || media.length === 0) return null;
+  const first = media.find((m) => m?.type === "image") || media[0];
+  return resolveMediaUrl(first);
+};
 
 const getProductCoordinates = (p) => {
   const lat = Number(p?.latitude);
@@ -165,10 +189,65 @@ const extractProductArray = (payload) => {
 const coordKey = (loc) =>
   loc ? `${loc.latitude.toFixed(5)},${loc.longitude.toFixed(5)}` : "";
 
+/** Safe JSON for embedding inside an inline <script>. */
+const toScriptJson = (value) =>
+  JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+
+/* ──────────────────────────────────────────────────────────────
+   Image → data URI (done in React Native, NOT in the WebView)
+
+   Why: the WebView page is served from https://localhost, so it hits
+   mixed-content / cleartext / host-resolution problems when loading
+   photos straight from your API. React Native's fetch uses the same
+   network stack as <Image>, which already works in the cards. We
+   download there, then hand the bytes to the map as a data: URI.
+   ────────────────────────────────────────────────────────────── */
+const blobToDataUri = (blob) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.readAsDataURL(blob);
+  });
+
+const withTimeout = (promise, ms) =>
+  new Promise((resolve, reject) => {
+    const id = setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(id);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(id);
+        reject(e);
+      }
+    );
+  });
+
+const fetchAsDataUri = async (url) => {
+  const response = await withTimeout(fetch(url), PIN_IMAGE_TIMEOUT_MS);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const blob = await response.blob();
+  if (!blob || blob.size === 0) throw new Error("empty image");
+  if (blob.size > PIN_IMAGE_MAX_BYTES) throw new Error("image too large");
+  const dataUri = await blobToDataUri(blob);
+  if (typeof dataUri !== "string" || !dataUri.startsWith("data:")) {
+    throw new Error("bad data uri");
+  }
+  return dataUri;
+};
+
 /* ──────────────────────────────────────────────────────────────
    LEAFLET HTML
+   - Selection is NOT baked in (applied with __setSelected).
+   - Images are NOT baked in (pushed later with __setImage).
+   → The map never reloads when you tap a pin or an image arrives.
    ────────────────────────────────────────────────────────────── */
-const buildLeafletHtml = ({ user, products, radius, selectedId }) => {
+const buildLeafletHtml = ({ user, products, radius, initialInset }) => {
   const safeUser = user
     ? { latitude: user.latitude, longitude: user.longitude }
     : null;
@@ -185,7 +264,6 @@ const buildLeafletHtml = ({ user, products, radius, selectedId }) => {
     };
   });
 
-  // Only draw a circle when the user picked a bounded radius.
   const drawRadiusCircle = !isAllDistances(radius);
   const radiusKm = numericRadius(radius);
 
@@ -202,15 +280,33 @@ const buildLeafletHtml = ({ user, products, radius, selectedId }) => {
     .user-dot { width: 22px; height: 22px; border-radius: 50%; background: rgba(37,99,235,0.22); border: 2px solid #fff; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
     .user-dot-inner { width: 12px; height: 12px; border-radius: 50%; background: ${PRIMARY}; border: 2px solid #fff; }
 
-    .pin { width: 32px; height: 32px; border-radius: 50%; background: ${PRIMARY_DARK}; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 900; border: 2px solid #fff; box-shadow: 0 3px 8px rgba(10,46,158,0.35); transition: transform .15s ease, background .15s ease; }
-    .pin.selected { background: ${GREEN}; transform: scale(1.18); box-shadow: 0 4px 12px rgba(34,197,94,0.45); }
+    .pin {
+      position: relative; box-sizing: border-box;
+      width: 46px; height: 46px; border-radius: 50%;
+      background: ${PRIMARY_DARK}; color: #fff;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 12px; font-weight: 900;
+      border: 3px solid #fff;
+      box-shadow: 0 3px 10px rgba(10,46,158,0.4);
+      transition: transform .15s ease, border-color .15s ease;
+    }
+    .pin .pin-img {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      border-radius: 50%; object-fit: cover; display: block;
+      background: #DBEAFE;
+    }
+    .pin .pin-label { position: relative; z-index: 1; }
+    .pin.has-img .pin-label { display: none; }
 
-    .pin.far { background: ${FAR}; border: 2px dashed #fff; box-shadow: 0 3px 10px rgba(146,64,14,0.4); }
-    .pin.far.selected { background: ${FAR_INK}; transform: scale(1.2); }
+    .pin.selected { border-color: ${GREEN}; transform: scale(1.18); box-shadow: 0 4px 14px rgba(34,197,94,0.55); }
+
+    .pin.far { border: 3px dashed ${FAR}; background: ${FAR}; box-shadow: 0 3px 10px rgba(146,64,14,0.4); }
+    .pin.far.selected { border: 3px solid ${GREEN}; }
     .pin.far::after {
-      content: ""; position: absolute; inset: -6px; border-radius: 50%;
+      content: ""; position: absolute; top: -8px; left: -8px; right: -8px; bottom: -8px; border-radius: 50%;
       border: 2px dashed rgba(245,158,11,0.6);
       animation: pulse 2.2s ease-out infinite;
+      pointer-events: none;
     }
     @keyframes pulse {
       0% { transform: scale(0.9); opacity: 0.9; }
@@ -229,16 +325,25 @@ const buildLeafletHtml = ({ user, products, radius, selectedId }) => {
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     (function () {
-      var user = ${JSON.stringify(safeUser)};
-      var products = ${JSON.stringify(safeProducts)};
+      var user = ${toScriptJson(safeUser)};
+      var products = ${toScriptJson(safeProducts)};
       var radiusKm = ${radiusKm};
       var drawRadiusCircle = ${drawRadiusCircle};
-      var selectedId = ${selectedId ?? "null"};
+      var initialInset = ${Math.max(0, Math.round(initialInset || 0))};
 
       var map = L.map('map', { zoomControl: false, attributionControl: true, preferCanvas: true });
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
 
       var bounds = [];
+      var markers = {}; // id -> { marker, el }
+
+      function fitPadding(inset) {
+        return {
+          paddingTopLeft: [40, 70],
+          paddingBottomRight: [40, 40 + (inset || 0)],
+          maxZoom: 15
+        };
+      }
 
       if (user && isFinite(user.latitude) && isFinite(user.longitude)) {
         if (drawRadiusCircle) {
@@ -257,18 +362,31 @@ const buildLeafletHtml = ({ user, products, radius, selectedId }) => {
         bounds.push([user.latitude, user.longitude]);
       }
 
+      function buildPin(p) {
+        var label = typeof p.price === 'number' && p.price > 0 ? String(Math.round(p.price)) : '•';
+        var el = document.createElement('div');
+        el.className = 'pin' + (p.far ? ' far' : '');
+        var span = document.createElement('span');
+        span.className = 'pin-label';
+        span.textContent = label;
+        el.appendChild(span);
+        return el;
+      }
+
       products.forEach(function (p) {
         if (!isFinite(p.lat) || !isFinite(p.lng)) return;
         bounds.push([p.lat, p.lng]);
-        var isSelected = p.id === selectedId;
-        var label = typeof p.price === 'number' && p.price > 0 ? String(Math.round(p.price)) : '•';
-        var cls = 'pin' + (p.far ? ' far' : '') + (isSelected ? ' selected' : '');
+
+        var el = buildPin(p);
         var icon = L.divIcon({
           className: '',
-          html: '<div class="' + cls + '">' + label + '</div>',
-          iconSize: [32, 32], iconAnchor: [16, 16]
+          html: el,
+          iconSize: [46, 46],
+          iconAnchor: [23, 23]
         });
         var marker = L.marker([p.lat, p.lng], { icon: icon }).addTo(map);
+        markers[String(p.id)] = { marker: marker, el: el };
+
         var popupHtml = '<div>' +
           (p.name || 'Product') +
           (p.price ? ' · <span class="popup-price">' + p.price + ' DH</span>' : '') +
@@ -282,7 +400,7 @@ const buildLeafletHtml = ({ user, products, radius, selectedId }) => {
         });
       });
 
-      if (bounds.length > 1) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+      if (bounds.length > 1) map.fitBounds(bounds, fitPadding(initialInset));
       else if (bounds.length === 1) map.setView(bounds[0], 13);
       else map.setView([31.7917, -7.0926], 6);
 
@@ -292,13 +410,73 @@ const buildLeafletHtml = ({ user, products, radius, selectedId }) => {
         }
       }, 100);
 
-      window.__recenterOnUser = function () {
-        if (user) map.flyTo([user.latitude, user.longitude], 13, { duration: 0.6 });
+      /* Put a photo inside a pin. src is a data: URI (preferred) or a URL. */
+      window.__setImage = function (id, src) {
+        var m = markers[String(id)];
+        if (!m || !src) return;
+
+        var old = m.el.querySelector('.pin-img');
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        m.el.classList.remove('has-img');
+
+        var shrunk = false;
+        var img = new Image();
+        img.className = 'pin-img';
+        img.alt = '';
+        img.onload = function () {
+          // Downscale big data URIs once so many pins stay light.
+          if (!shrunk && src.indexOf('data:') === 0 && img.naturalWidth > 160) {
+            try {
+              var c = document.createElement('canvas');
+              c.width = 96; c.height = 96;
+              var ctx = c.getContext('2d');
+              var s = Math.min(img.naturalWidth, img.naturalHeight);
+              ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, 96, 96);
+              shrunk = true;
+              img.src = c.toDataURL('image/jpeg', 0.82);
+              return;
+            } catch (e) { /* keep original */ }
+          }
+          m.el.classList.add('has-img');
+        };
+        img.onerror = function () {
+          m.el.classList.remove('has-img');
+          if (img.parentNode) img.parentNode.removeChild(img);
+        };
+        m.el.appendChild(img);
+        img.src = src;
       };
-      window.__fitAll = function () {
-        if (bounds.length > 1) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+
+      /* inset = px of the map currently hidden by the bottom sheet */
+      window.__setSelected = function (id, pan, inset) {
+        var key = id == null ? null : String(id);
+        Object.keys(markers).forEach(function (k) {
+          var m = markers[k];
+          var on = k === key;
+          m.el.classList.toggle('selected', on);
+          m.marker.setZIndexOffset(on ? 1000 : 0);
+        });
+        if (pan && key && markers[key]) {
+          var pt = map.latLngToContainerPoint(markers[key].marker.getLatLng());
+          var size = map.getSize();
+          var targetY = (size.y - (inset || 0)) / 2;
+          map.panBy([pt.x - size.x / 2, pt.y - targetY], { animate: true, duration: 0.4 });
+        }
+      };
+
+      window.__recenterOnUser = function (inset) {
+        if (!user) return;
+        var z = 13;
+        var p = map.project([user.latitude, user.longitude], z);
+        p.y += (inset || 0) / 2;
+        map.flyTo(map.unproject(p, z), z, { duration: 0.6 });
+      };
+
+      window.__fitAll = function (inset) {
+        if (bounds.length > 1) map.fitBounds(bounds, fitPadding(inset));
         else if (bounds.length === 1) map.setView(bounds[0], 13);
       };
+
       window.__invalidateSize = function () {
         setTimeout(function () { map.invalidateSize(); }, 50);
       };
@@ -315,7 +493,13 @@ const RadiusPill = ({ value, active, onPress }) => {
   const far = isAllDistances(value);
   const label = `${formatRadius(value)}${far ? "" : " km"}`;
   const bg = active ? (far ? FAR : PRIMARY) : far ? FAR_SOFT : BLUE_SOFT;
-  const borderColor = active ? (far ? FAR : PRIMARY) : far ? "#FDE68A" : BLUE_TINT;
+  const borderColor = active
+    ? far
+      ? FAR
+      : PRIMARY
+    : far
+    ? "#FDE68A"
+    : BLUE_TINT;
   const textColor = active ? WHITE : far ? FAR_INK : PRIMARY_DARK;
 
   return (
@@ -382,104 +566,101 @@ const NearbyScreen = ({ navigation }) => {
   const locationKey = coordKey(location);
   const allMode = isAllDistances(radius);
 
-  /* Map height + bottom sheet */
-  const mapHeight = useSharedValue(SCREEN_HEIGHT * 0.35);
-  const startMapHeight = useSharedValue(0);
-  const sheetHeight = useSharedValue(SCREEN_HEIGHT * SNAP_MID);
+  /* ── Bottom sheet (starts collapsed) ── */
+  const collapsedPx = SCREEN_HEIGHT * SNAP_COLLAPSED;
+  const sheetHeight = useSharedValue(collapsedPx);
   const startSheetHeight = useSharedValue(0);
+  // JS-side mirror of where the sheet is heading (px), used to keep
+  // pins/centering out from under the sheet.
+  const sheetPxRef = useRef(collapsedPx);
+
+  const rememberSheet = useCallback((px) => {
+    sheetPxRef.current = px;
+  }, []);
+
+  const moveSheetTo = useCallback(
+    (fraction) => {
+      const px = SCREEN_HEIGHT * fraction;
+      sheetPxRef.current = px;
+      sheetHeight.value = withSpring(px, { damping: 22, stiffness: 200 });
+    },
+    [SCREEN_HEIGHT, sheetHeight]
+  );
+
+  const toggleSheet = useCallback(() => {
+    const midPx = SCREEN_HEIGHT * SNAP_MID;
+    moveSheetTo(sheetPxRef.current < midPx - 10 ? SNAP_MID : SNAP_COLLAPSED);
+  }, [SCREEN_HEIGHT, moveSheetTo]);
+
+  const sheetGesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .onStart(() => {
+        startSheetHeight.value = sheetHeight.value;
+      })
+      .onUpdate((e) => {
+        const min = SCREEN_HEIGHT * SNAP_COLLAPSED;
+        const max = SCREEN_HEIGHT * SNAP_EXPANDED;
+        sheetHeight.value = Math.min(
+          max,
+          Math.max(min, startSheetHeight.value - e.translationY)
+        );
+      })
+      .onEnd((e) => {
+        const velocity = e.velocityY;
+        let target;
+        if (velocity < -500) {
+          const candidates = SNAPS.filter(
+            (s) => s * SCREEN_HEIGHT > sheetHeight.value + 10
+          );
+          target = (candidates[0] ?? SNAP_EXPANDED) * SCREEN_HEIGHT;
+        } else if (velocity > 500) {
+          const candidates = SNAPS.filter(
+            (s) => s * SCREEN_HEIGHT < sheetHeight.value - 10
+          ).reverse();
+          target = (candidates[0] ?? SNAP_COLLAPSED) * SCREEN_HEIGHT;
+        } else {
+          let closest = SNAP_COLLAPSED * SCREEN_HEIGHT;
+          let best = Infinity;
+          for (const s of SNAPS) {
+            const d = Math.abs(sheetHeight.value - s * SCREEN_HEIGHT);
+            if (d < best) {
+              best = d;
+              closest = s * SCREEN_HEIGHT;
+            }
+          }
+          target = closest;
+        }
+        sheetHeight.value = withSpring(target, {
+          damping: 22,
+          stiffness: 200,
+        });
+        runOnJS(rememberSheet)(target);
+      });
+
+    const tap = Gesture.Tap().onEnd((_e, success) => {
+      if (success) runOnJS(toggleSheet)();
+    });
+
+    return Gesture.Race(pan, tap);
+  }, [
+    sheetHeight,
+    startSheetHeight,
+    SCREEN_HEIGHT,
+    rememberSheet,
+    toggleSheet,
+  ]);
+
+  const sheetStyle = useAnimatedStyle(() => ({ height: sheetHeight.value }));
+  // Map buttons ride on top of the sheet as it moves.
+  const controlsStyle = useAnimatedStyle(() => ({
+    bottom: sheetHeight.value + 14,
+  }));
 
   const notifyMapResize = useCallback(() => {
     webRef.current?.injectJavaScript(
       "window.__invalidateSize && window.__invalidateSize(); true;"
     );
   }, []);
-  const onMapResizeEnd = useCallback(() => notifyMapResize(), [notifyMapResize]);
-
-  const mapPanGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .onStart(() => {
-          startMapHeight.value = mapHeight.value;
-        })
-        .onUpdate((e) => {
-          mapHeight.value = Math.min(
-            MAP_MAX_HEIGHT,
-            Math.max(MAP_MIN_HEIGHT, startMapHeight.value + e.translationY)
-          );
-        })
-        .onEnd(() => {
-          const stops = [
-            SCREEN_HEIGHT * 0.22,
-            SCREEN_HEIGHT * 0.35,
-            SCREEN_HEIGHT * 0.5,
-          ];
-          let closest = stops[0];
-          let best = Infinity;
-          for (const s of stops) {
-            const d = Math.abs(mapHeight.value - s);
-            if (d < best) {
-              best = d;
-              closest = s;
-            }
-          }
-          mapHeight.value = withSpring(closest, {
-            damping: 20,
-            stiffness: 180,
-          });
-          runOnJS(onMapResizeEnd)();
-        }),
-    [mapHeight, startMapHeight, onMapResizeEnd]
-  );
-
-  const sheetPanGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .onStart(() => {
-          startSheetHeight.value = sheetHeight.value;
-        })
-        .onUpdate((e) => {
-          const min = SCREEN_HEIGHT * SNAP_COLLAPSED;
-          const max = SCREEN_HEIGHT * SNAP_EXPANDED;
-          sheetHeight.value = Math.min(
-            max,
-            Math.max(min, startSheetHeight.value - e.translationY)
-          );
-        })
-        .onEnd((e) => {
-          const velocity = e.velocityY;
-          let target;
-          if (velocity < -500) {
-            const candidates = SNAPS.filter(
-              (s) => s * SCREEN_HEIGHT > sheetHeight.value + 10
-            );
-            target = (candidates[0] ?? SNAP_EXPANDED) * SCREEN_HEIGHT;
-          } else if (velocity > 500) {
-            const candidates = SNAPS.filter(
-              (s) => s * SCREEN_HEIGHT < sheetHeight.value - 10
-            ).reverse();
-            target = (candidates[0] ?? SNAP_COLLAPSED) * SCREEN_HEIGHT;
-          } else {
-            let closest = SNAP_MID * SCREEN_HEIGHT;
-            let best = Infinity;
-            for (const s of SNAPS) {
-              const d = Math.abs(sheetHeight.value - s * SCREEN_HEIGHT);
-              if (d < best) {
-                best = d;
-                closest = s * SCREEN_HEIGHT;
-              }
-            }
-            target = closest;
-          }
-          sheetHeight.value = withSpring(target, {
-            damping: 22,
-            stiffness: 200,
-          });
-        }),
-    [sheetHeight, startSheetHeight]
-  );
-
-  const mapWrapperStyle = useAnimatedStyle(() => ({ height: mapHeight.value }));
-  const sheetStyle = useAnimatedStyle(() => ({ height: sheetHeight.value }));
 
   /* ── Fetch products ── */
   const requestToken = useRef(0);
@@ -494,10 +675,6 @@ const NearbyScreen = ({ navigation }) => {
         params: buildRequestParams(location, radius),
       });
       if (token !== requestToken.current) return;
-
-      // No client-side filtering. Whatever the backend returns for
-      // the requested mode is what we show. Near/far styling is
-      // derived per-product in getProductFlags().
       setProducts(extractProductArray(response.data));
     } catch (error) {
       if (token !== requestToken.current) return;
@@ -531,10 +708,91 @@ const NearbyScreen = ({ navigation }) => {
         user: location,
         products: mapProducts,
         radius,
-        selectedId: selectedProductId,
+        initialInset: SCREEN_HEIGHT * SNAP_COLLAPSED,
       }),
-    [locationKey, mapProducts, radius, selectedProductId]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [locationKey, mapProducts, radius, SCREEN_HEIGHT]
   );
+
+  // A new HTML document means the map must report "ready" again.
+  useEffect(() => {
+    setMapReady(false);
+  }, [leafletHtml]);
+
+  /* ── Pin photos: download in RN, push into the map as data URIs ── */
+  const imageCache = useRef({}); // url -> data URI (or the raw URL as a fallback)
+
+  useEffect(() => {
+    if (!mapReady) return undefined;
+    let cancelled = false;
+
+    const cache = imageCache.current;
+    const keys = Object.keys(cache);
+    if (keys.length > PIN_CACHE_LIMIT) {
+      keys.slice(0, keys.length - PIN_CACHE_LIMIT).forEach((k) => {
+        delete cache[k];
+      });
+    }
+
+    const inject = (id, src) => {
+      if (cancelled || !src) return;
+      webRef.current?.injectJavaScript(
+        `window.__setImage && window.__setImage(${JSON.stringify(
+          id
+        )}, ${JSON.stringify(src)}); true;`
+      );
+    };
+
+    const pending = [];
+    mapProducts.forEach((p) => {
+      const url = getProductImage(p);
+      if (!url) return;
+      if (cache[url]) inject(p.id, cache[url]);
+      else pending.push({ id: p.id, url });
+    });
+
+    let cursor = 0;
+    const worker = async () => {
+      while (!cancelled && cursor < pending.length) {
+        const item = pending[cursor++];
+        try {
+          const dataUri = await fetchAsDataUri(item.url);
+          cache[item.url] = dataUri;
+          inject(item.id, dataUri);
+        } catch (err) {
+          console.log(
+            "NEARBY PIN IMAGE — falling back to direct URL:",
+            item.url,
+            err?.message
+          );
+          // Last resort: let the WebView try the URL itself.
+          cache[item.url] = item.url;
+          inject(item.id, item.url);
+        }
+      }
+    };
+
+    for (let i = 0; i < PIN_IMAGE_CONCURRENCY; i += 1) worker();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapReady, mapProducts]);
+
+  /* ── Selection sync (no reload) ── */
+  const pushSelection = useCallback((id, pan) => {
+    webRef.current?.injectJavaScript(
+      `window.__setSelected && window.__setSelected(${JSON.stringify(
+        id ?? null
+      )}, ${pan ? "true" : "false"}, ${Math.round(
+        sheetPxRef.current
+      )}); true;`
+    );
+  }, []);
+
+  useEffect(() => {
+    if (mapReady) pushSelection(selectedProductId, true);
+  }, [selectedProductId, mapReady, pushSelection]);
 
   /* ── WebView messages ── */
   const onWebViewMessage = useCallback(
@@ -546,6 +804,8 @@ const NearbyScreen = ({ navigation }) => {
           return;
         }
         if (msg?.type === "pinClick" && msg.id != null) {
+          // Lift the sheet first so the pan accounts for its new height.
+          moveSheetTo(SNAP_MID);
           setSelectedProductId(msg.id);
           const idx = products.findIndex((p) => p.id === msg.id);
           if (idx >= 0 && listRef.current?.scrollToIndex) {
@@ -557,27 +817,27 @@ const NearbyScreen = ({ navigation }) => {
               });
             } catch (_) {}
           }
-          sheetHeight.value = withSpring(SCREEN_HEIGHT * SNAP_MID, {
-            damping: 22,
-            stiffness: 200,
-          });
         }
       } catch (_) {}
     },
-    [products, sheetHeight]
+    [products, moveSheetTo]
   );
 
   /* ── Map controls ── */
   const centerOnUser = useCallback(() => {
     if (!location) return refreshLocation();
     webRef.current?.injectJavaScript(
-      "window.__recenterOnUser && window.__recenterOnUser(); true;"
+      `window.__recenterOnUser && window.__recenterOnUser(${Math.round(
+        sheetPxRef.current
+      )}); true;`
     );
   }, [location, refreshLocation]);
 
   const fitAllProducts = useCallback(() => {
     webRef.current?.injectJavaScript(
-      "window.__fitAll && window.__fitAll(); true;"
+      `window.__fitAll && window.__fitAll(${Math.round(
+        sheetPxRef.current
+      )}); true;`
     );
   }, []);
 
@@ -841,8 +1101,8 @@ const NearbyScreen = ({ navigation }) => {
           </View>
         </View>
 
-        {/* MAP */}
-        <Animated.View style={[styles.mapWrapper, mapWrapperStyle]}>
+        {/* MAP — fills all remaining space; the sheet floats over it */}
+        <View style={styles.mapWrapper} onLayout={notifyMapResize}>
           {location ? (
             <WebView
               ref={webRef}
@@ -852,6 +1112,9 @@ const NearbyScreen = ({ navigation }) => {
               onMessage={onWebViewMessage}
               javaScriptEnabled
               domStorageEnabled
+              mixedContentMode="always"
+              allowUniversalAccessFromFileURLs
+              allowFileAccess
               startInLoadingState
               renderLoading={() => (
                 <View style={styles.mapLoading}>
@@ -879,20 +1142,6 @@ const NearbyScreen = ({ navigation }) => {
             </View>
           )}
 
-          <View style={styles.mapControls}>
-            <TouchableOpacity
-              activeOpacity={0.85}
-              style={styles.mapControl}
-              onPress={centerOnUser}
-            >
-              {refreshing ? (
-                <ActivityIndicator size="small" color={PRIMARY} />
-              ) : (
-                <LocateFixed size={20} color={PRIMARY_DARK} />
-              )}
-            </TouchableOpacity>
-          </View>
-
           <View
             style={[
               styles.counterBadge,
@@ -907,14 +1156,22 @@ const NearbyScreen = ({ navigation }) => {
             <Text style={styles.counterText}>{counterLabel}</Text>
           </View>
 
-          <GestureDetector gesture={mapPanGesture}>
-            <Animated.View style={styles.topHandle} hitSlop={12}>
-              <View style={styles.handleBar} />
-            </Animated.View>
-          </GestureDetector>
-        </Animated.View>
+          <Animated.View style={[styles.mapControls, controlsStyle]}>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              style={styles.mapControl}
+              onPress={centerOnUser}
+            >
+              {refreshing ? (
+                <ActivityIndicator size="small" color={PRIMARY} />
+              ) : (
+                <LocateFixed size={20} color={PRIMARY_DARK} />
+              )}
+            </TouchableOpacity>
+          </Animated.View>
+        </View>
 
-        {/* BOTTOM SHEET */}
+        {/* BOTTOM SHEET (starts collapsed) */}
         <Animated.View
           style={[
             styles.bottomSheet,
@@ -922,39 +1179,42 @@ const NearbyScreen = ({ navigation }) => {
             { paddingBottom: insets.bottom },
           ]}
         >
-          <GestureDetector gesture={sheetPanGesture}>
-            <View style={styles.sheetHandleHitArea} hitSlop={12}>
-              <View style={styles.sheetHandle} />
+          {/* Handle + title are the drag / tap target */}
+          <GestureDetector gesture={sheetGesture}>
+            <View collapsable={false}>
+              <View style={styles.sheetHandleHitArea}>
+                <View style={styles.sheetHandle} />
+              </View>
+
+              <View style={styles.sheetHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sheetTitle}>{sheetTitle}</Text>
+                  <Text style={styles.sheetSubtitle}>{sheetSubtitle}</Text>
+                </View>
+                <View
+                  style={[
+                    styles.radiusBadge,
+                    { backgroundColor: allMode ? FAR_SOFT : GREEN_SOFT },
+                  ]}
+                >
+                  {allMode ? (
+                    <Globe2 size={12} color={FAR_INK} />
+                  ) : (
+                    <Navigation size={12} color={PRIMARY_DARK} />
+                  )}
+                  <Text
+                    style={[
+                      styles.radiusText,
+                      { color: allMode ? FAR_INK : PRIMARY_DARK },
+                    ]}
+                  >
+                    {formatRadius(radius)}
+                    {allMode ? "" : " km"}
+                  </Text>
+                </View>
+              </View>
             </View>
           </GestureDetector>
-
-          <View style={styles.sheetHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sheetTitle}>{sheetTitle}</Text>
-              <Text style={styles.sheetSubtitle}>{sheetSubtitle}</Text>
-            </View>
-            <View
-              style={[
-                styles.radiusBadge,
-                { backgroundColor: allMode ? FAR_SOFT : GREEN_SOFT },
-              ]}
-            >
-              {allMode ? (
-                <Globe2 size={12} color={FAR_INK} />
-              ) : (
-                <Navigation size={12} color={PRIMARY_DARK} />
-              )}
-              <Text
-                style={[
-                  styles.radiusText,
-                  { color: allMode ? FAR_INK : PRIMARY_DARK },
-                ]}
-              >
-                {formatRadius(radius)}
-                {allMode ? "" : " km"}
-              </Text>
-            </View>
-          </View>
 
           {loadingProducts ? (
             <View style={styles.productsLoading}>
@@ -974,8 +1234,7 @@ const NearbyScreen = ({ navigation }) => {
               <Text style={styles.emptySubtitle}>
                 {allMode
                   ? t("nearby.noProductsAtAll", {
-                      defaultValue:
-                        "No products found at any distance.",
+                      defaultValue: "No products found at any distance.",
                     })
                   : t("nearby.noProductsSub", {
                       radius,
@@ -1198,8 +1457,9 @@ const styles = StyleSheet.create({
   },
   radiusPillText: { fontSize: 11, fontWeight: "800" },
 
-  /* Map */
+  /* Map (fills the remaining screen) */
   mapWrapper: {
+    flex: 1,
     position: "relative",
     overflow: "hidden",
     backgroundColor: "#E8F0FF",
@@ -1235,7 +1495,7 @@ const styles = StyleSheet.create({
     backgroundColor: PRIMARY_DARK,
   },
   mapErrorRetryText: { color: WHITE, fontWeight: "700", fontSize: 12 },
-  mapControls: { position: "absolute", right: 15, bottom: 18 },
+  mapControls: { position: "absolute", right: 15 },
   mapControl: {
     width: 46,
     height: 46,
@@ -1267,24 +1527,6 @@ const styles = StyleSheet.create({
   },
   counterText: { fontSize: 12, fontWeight: "800", color: WHITE },
 
-  topHandle: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: 22,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  handleBar: {
-    width: 46,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: WHITE,
-    borderWidth: 1,
-    borderColor: "rgba(11,27,58,0.12)",
-  },
-
   /* Bottom sheet */
   bottomSheet: {
     position: "absolute",
@@ -1302,7 +1544,7 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   sheetHandleHitArea: {
-    height: 22,
+    height: 26,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1314,7 +1556,7 @@ const styles = StyleSheet.create({
   },
   sheetHeader: {
     paddingHorizontal: 18,
-    paddingTop: 6,
+    paddingTop: 2,
     paddingBottom: 12,
     flexDirection: "row",
     alignItems: "center",

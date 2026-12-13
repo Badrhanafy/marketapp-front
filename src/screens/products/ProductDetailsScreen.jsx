@@ -5,7 +5,8 @@ import React, {
   useCallback,
   useMemo,
 } from "react";
-
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { KeyboardAvoidingView, ScrollView, Platform } from "react-native";
 import {
   View,
   Text,
@@ -24,7 +25,7 @@ import {
   PanResponder,
   Linking,
   FlatList,
-  TextInput
+  TextInput,
 } from "react-native";
 
 import { VideoView, useVideoPlayer } from "expo-video";
@@ -33,6 +34,8 @@ import { useTranslation } from "react-i18next";
 
 import api from "../../api/client";
 import { media_URL } from "../../constants/config";
+import { useAuth } from "../../context/AuthContext";
+import { useNotifications } from "../../context/NotificationContext";
 
 import {
   ChevronLeft,
@@ -53,7 +56,7 @@ import {
   Phone,
   Mail,
   RotateCcw,
-  Flag
+  Flag,
 } from "lucide-react-native";
 import LoadingScreen from "../LoadingScreen";
 
@@ -65,15 +68,76 @@ const VIEWER_MEDIA_HEIGHT = Math.round(SCREEN_HEIGHT * 0.8);
 const SHEET_COLLAPSED = 100;
 const SHEET_EXPANDED = 340;
 
-const NAVY = "#04045E";
+const NAVY = "#0000cb";
 const LIME = "#B9FA3C";
+const SHEET_BG = "#FFFFFF";
+const SHEET_SCRIM = "rgba(0,0,0,0.55)";
+const REPORT_DANGER = "#DC2626";
+const REPORT_DANGER_SOFT = "#FEF2F2";
+const REPORT_INK = "#0B1B3A";
+const REPORT_MUTED = "#64748B";
+const REPORT_BORDER = "#E2E8F0";
+
+/* =========================================================
+   LIKED-STATE HELPERS — must match HomeScreen exactly
+========================================================= */
+
+const isLikedOnServer = (product) => {
+  if (!product) return false;
+  const raw =
+    product?.is_liked ??
+    product?.liked ??
+    product?.is_liked_by_user ??
+    product?.liked_by_me ??
+    product?.user_liked ??
+    product?.liked_by_current_user ??
+    false;
+  return Boolean(raw);
+};
+
+const getLikesCount = (product) =>
+  Number(
+    product?.likes_count ??
+      product?.likes ??
+      (Array.isArray(product?.likes) ? product.likes.length : 0)
+  ) || 0;
+
+/**
+ * Same parser as HomeScreen — a Reverb "like" notification becomes
+ * { productId, liked }. Both screens consume this identically.
+ */
+const parseLikeNotification = (n) => {
+  if (!n) return null;
+  const type = String(n.type || "").toLowerCase();
+  const data = n.data || {};
+  const isLike =
+    type === "like" ||
+    type === "product_liked" ||
+    type === "product.like" ||
+    type === "new_like" ||
+    type.includes("like");
+  if (!isLike) return null;
+
+  const productId =
+    n.product_id ??
+    data.product_id ??
+    data.product?.id ??
+    data.likeable_id ??
+    null;
+  if (!productId) return null;
+
+  const liked =
+    data.liked ??
+    data.is_liked ??
+    (data.action === "unlike" ? false : true);
+
+  return { productId: String(productId), liked: Boolean(liked) };
+};
 
 /* =========================================================
    MEDIA HELPERS (pure functions – no hooks needed)
 ========================================================= */
 
-// Regex based on purpose: RN's URL polyfill does not implement
-// getters like .origin / .hostname reliably.
 const getOrigin = (url) => {
   const match = String(url || "")
     .trim()
@@ -81,7 +145,18 @@ const getOrigin = (url) => {
   return match ? match[1] : "";
 };
 
-const SERVER_ORIGIN = getOrigin(media_URL);
+const SERVER_ORIGIN = (() => {
+  const origin = getOrigin(media_URL);
+  if (!origin) return "";
+
+  const url = origin.replace(/\/+$/, "");
+
+  if (/^https?:\/\/[^/:]+$/i.test(url)) {
+    return `${url}:8000`;
+  }
+
+  return url;
+})();
 
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|3gp|mkv)(\?.*)?$/i;
 
@@ -100,25 +175,27 @@ const getMediaUrl = (item) => {
 
   const value = String(raw).trim();
 
-  // Absolute URL
   if (/^https?:\/\//i.test(value)) {
-    const match = value.match(
-      /^https?:\/\/[^/?#]+(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i
+    const parsed = value.match(
+      /^(https?:\/\/[^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i
     );
 
-    const host = value.match(/^https?:\/\/([^/?#]+)/i)?.[1] || "";
+    if (!parsed) return value;
 
-    // Normalize local API URLs to the Laravel API origin
-    if (
-      /localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.8\.28/i.test(host)
-    ) {
-      return `${SERVER_ORIGIN}${match?.[1] || ""}${match?.[2] || ""}${match?.[3] || ""}`;
+    const host = parsed[1];
+
+    const isLocal =
+      /localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}/i.test(
+        host
+      );
+
+    if (isLocal) {
+      return `${SERVER_ORIGIN}${parsed[2] || ""}${parsed[3] || ""}${parsed[4] || ""}`;
     }
 
     return value;
   }
 
-  // Relative path
   const cleanPath = value
     .replace(/^\/+/, "")
     .replace(/^storage\//i, "");
@@ -136,7 +213,7 @@ const isVideoItem = (item, url) =>
 ========================================================= */
 
 function MediaImage({ uri, style, resizeMode = "cover" }) {
-  const [status, setStatus] = useState("loading"); // loading | ok | error
+  const [status, setStatus] = useState("loading");
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -279,6 +356,9 @@ function Marquee({ children, duration = 15000 }) {
 export default function ProductDetailsScreen({ route, navigation }) {
   const { t } = useTranslation();
   const { productId } = route.params;
+  const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  const { latestNotification } = useNotifications() || {};
 
   const [product, setProduct] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -288,61 +368,33 @@ export default function ProductDetailsScreen({ route, navigation }) {
   const [viewerIndex, setViewerIndex] = useState(0);
   const [descExpanded, setDescExpanded] = useState(false);
 
+  /*
+   * Liked state — mirrors HomeScreen.
+   * isLiked is the source of truth for the fill color.
+   * likesCount drives the marquee value.
+   * likeLoading blocks duplicate taps.
+   */
   const [isLiked, setIsLiked] = useState(false);
   const [likesCount, setLikesCount] = useState(0);
   const [likeLoading, setLikeLoading] = useState(false);
+  const pendingLikeRef = useRef(false);
 
   const [chatLoading, setChatLoading] = useState(false);
-const [reportVisible, setReportVisible] = useState(false);
-const [reportReason, setReportReason] = useState("");
-const [reportDescription, setReportDescription] = useState("");
-const [reportLoading, setReportLoading] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
+  const [reportReason, setReportReason] = useState("");
+  const [reportDescription, setReportDescription] = useState("");
+  const [reportLoading, setReportLoading] = useState(false);
 
-const reportReasons = [
-  { value: "scam", label: "Scam or fraud" },
-  { value: "fake_identity", label: "Fake identity" },
-  { value: "harassment", label: "Harassment" },
-  { value: "inappropriate_behavior", label: "Inappropriate behavior" },
-  { value: "spam", label: "Spam" },
-  { value: "suspicious_account", label: "Suspicious account" },
-  { value: "other", label: "Other" },
-];
+  const reportReasons = [
+    { value: "scam", label: "Scam or fraud" },
+    { value: "fake_identity", label: "Fake identity" },
+    { value: "harassment", label: "Harassment" },
+    { value: "inappropriate_behavior", label: "Inappropriate behavior" },
+    { value: "spam", label: "Spam" },
+    { value: "suspicious_account", label: "Suspicious account" },
+    { value: "other", label: "Other" },
+  ];
 
-const submitSellerReport = async () => {
-  if (!sellerId || !reportReason || reportLoading) return;
-
-  try {
-    setReportLoading(true);
-
-    await api.post("/user-reports", {
-      reported_user_id: Number(sellerId),
-      reason: reportReason,
-      description: reportDescription.trim() || null,
-    });
-
-    setReportVisible(false);
-    setReportReason("");
-    setReportDescription("");
-
-    Alert.alert(
-      "Report submitted",
-      "Thank you. Our team will review your report."
-    );
-  } catch (error) {
-    console.log(
-      "SELLER REPORT ERROR:",
-      error.response?.data || error.message
-    );
-
-    Alert.alert(
-      "Unable to submit report",
-      error.response?.data?.message ||
-        "Something went wrong. Please try again."
-    );
-  } finally {
-    setReportLoading(false);
-  }
-};
   /* ---------------- animations ---------------- */
 
   const scrollX = useRef(new Animated.Value(0)).current;
@@ -360,8 +412,10 @@ const submitSellerReport = async () => {
       const p = response.data?.product;
 
       setProduct(p);
-      setIsLiked(p?.is_liked === true);
-      setLikesCount(Number(p?.likes_count ?? 0));
+
+      // Same helpers as HomeScreen — server is the source of truth.
+      setIsLiked(isLikedOnServer(p));
+      setLikesCount(getLikesCount(p));
     } catch (error) {
       console.log(
         "PRODUCT DETAILS ERROR:",
@@ -386,7 +440,7 @@ const submitSellerReport = async () => {
     }
   }, [loading, product, fadeAnim]);
 
-  /* ---------------- media list (resolved once) ---------------- */
+  /* ---------------- media list ---------------- */
 
   const mediaList = useMemo(() => {
     const raw = Array.isArray(product?.media) ? product.media : [];
@@ -402,9 +456,95 @@ const submitSellerReport = async () => {
       })
       .filter((m) => !!m.url);
   }, [product]);
-console.log("MEDIA CONFIG:", media_URL);
-console.log("MEDIA LIST:", mediaList);
-console.log("SERVER ORIGIN:", SERVER_ORIGIN);
+
+  /* ---------------- like ---------------- */
+
+  const runHeartPop = useCallback(() => {
+    heartScale.setValue(0.8);
+    Animated.spring(heartScale, {
+      toValue: 1,
+      friction: 4,
+      tension: 120,
+      useNativeDriver: true,
+    }).start();
+  }, [heartScale]);
+
+  /*
+   * Toggle like — optimistic update, same endpoint as HomeScreen,
+   * same rollback semantics. Uses pendingLikeRef to block double taps.
+   */
+  const toggleLike = useCallback(async () => {
+    if (likeLoading || pendingLikeRef.current) return;
+    if (!user?.id) {
+      Alert.alert(
+        t("productDetails.signInRequired"),
+        t("productDetails.signInToLike")
+      );
+      return;
+    }
+
+    const previousLiked = isLiked;
+    const previousCount = likesCount;
+    const nextLiked = !previousLiked;
+
+    // Optimistic
+    setIsLiked(nextLiked);
+    setLikesCount(Math.max(0, previousCount + (nextLiked ? 1 : -1)));
+    runHeartPop();
+
+    pendingLikeRef.current = true;
+    setLikeLoading(true);
+
+    try {
+      // Same contract as HomeScreen: POST /products/:id/like
+      const response = await api.post(`/products/${productId}/like`);
+
+      // Server response is authoritative
+      if (typeof response.data?.liked === "boolean") {
+        setIsLiked(response.data.liked);
+      }
+      if (response.data?.likes_count !== undefined) {
+        setLikesCount(Number(response.data.likes_count) || 0);
+      }
+    } catch (error) {
+      console.log("LIKE ERROR:", error.response?.data || error.message);
+
+      setIsLiked(previousLiked);
+      setLikesCount(previousCount);
+
+      if (error.response?.status === 401) {
+        Alert.alert(
+          t("productDetails.signInRequired"),
+          t("productDetails.signInToLike")
+        );
+      } else {
+        Alert.alert(t("common.error"), t("productDetails.likeError"));
+      }
+    } finally {
+      pendingLikeRef.current = false;
+      setLikeLoading(false);
+    }
+  }, [likeLoading, isLiked, likesCount, productId, t, user?.id, runHeartPop]);
+
+  /*
+   * Realtime: when a Reverb "like" notification arrives for this
+   * product (e.g. the user liked it from HomeScreen, or another
+   * session), sync the heart + count instantly.
+   */
+  useEffect(() => {
+    if (!latestNotification) return;
+    const parsed = parseLikeNotification(latestNotification);
+    if (!parsed) return;
+    if (String(parsed.productId) !== String(productId)) return;
+
+    // Don't clobber an in-flight optimistic toggle
+    if (pendingLikeRef.current) return;
+
+    setIsLiked(parsed.liked);
+    setLikesCount((prev) => Math.max(0, prev + (parsed.liked ? 1 : -1)));
+    runHeartPop();
+  }, [latestNotification, productId, runHeartPop]);
+
   /* ---------------- open chat ---------------- */
 
   const openChat = useCallback(async () => {
@@ -435,7 +575,6 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
     setChatLoading(true);
 
     try {
-      // Conversation is ONLY buyer <-> seller (no product_id here)
       const response = await api.post("/conversations", {
         seller_id: Number(currentSellerId),
       });
@@ -490,54 +629,6 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
       setChatLoading(false);
     }
   }, [chatLoading, product, navigation, t]);
-
-  /* ---------------- like ---------------- */
-
-  const runHeartPop = () => {
-    heartScale.setValue(0.8);
-    Animated.spring(heartScale, {
-      toValue: 1,
-      friction: 4,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
-  };
-
-  const toggleLike = useCallback(async () => {
-    if (likeLoading) return;
-
-    const previousLiked = isLiked;
-    const previousCount = likesCount;
-    const nextLiked = !previousLiked;
-
-    setIsLiked(nextLiked);
-    setLikesCount(previousCount + (nextLiked ? 1 : -1));
-    runHeartPop();
-    setLikeLoading(true);
-
-    try {
-      const response = await api.post(`/products/${productId}/like`);
-      setIsLiked(response.data?.liked === true);
-      setLikesCount(Number(response.data?.likes_count ?? 0));
-    } catch (error) {
-      console.log("LIKE ERROR:", error.response?.data || error.message);
-
-      setIsLiked(previousLiked);
-      setLikesCount(previousCount);
-
-      if (error.response?.status === 401) {
-        Alert.alert(
-          t("productDetails.signInRequired"),
-          t("productDetails.signInToLike")
-        );
-      } else {
-        Alert.alert(t("common.error"), t("productDetails.likeError"));
-      }
-    } finally {
-      setLikeLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [likeLoading, isLiked, likesCount, productId, t]);
 
   /* ---------------- bottom sheet ---------------- */
 
@@ -660,6 +751,43 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
     }
   };
 
+  const submitSellerReport = async () => {
+    const sellerId = product?.user?.id ?? product?.user_id ?? null;
+    if (!sellerId || !reportReason || reportLoading) return;
+
+    try {
+      setReportLoading(true);
+
+      await api.post("/user-reports", {
+        reported_user_id: Number(sellerId),
+        reason: reportReason,
+        description: reportDescription.trim() || null,
+      });
+
+      setReportVisible(false);
+      setReportReason("");
+      setReportDescription("");
+
+      Alert.alert(
+        "Report submitted",
+        "Thank you. Our team will review your report."
+      );
+    } catch (error) {
+      console.log(
+        "SELLER REPORT ERROR:",
+        error.response?.data || error.message
+      );
+
+      Alert.alert(
+        "Unable to submit report",
+        error.response?.data?.message ||
+          "Something went wrong. Please try again."
+      );
+    } finally {
+      setReportLoading(false);
+    }
+  };
+
   /* ---------------- viewer ---------------- */
 
   const openViewer = (index) => {
@@ -747,9 +875,9 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
   if (loading) {
     return (
       <View style={styles.center}>
-       <View style={{width:100}}>
-            <LoadingScreen visible={loading} />
-       </View>
+        <View style={{ width: 100 }}>
+          <LoadingScreen visible={loading} />
+        </View>
       </View>
     );
   }
@@ -768,7 +896,6 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
       </View>
     );
   }
-  
 
   /* ---------------- data ---------------- */
 
@@ -850,7 +977,7 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
         )}
 
         {/* TOP BAR */}
-        <View style={styles.topBar}>
+        <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
           <TouchableOpacity
             style={styles.iconButton}
             onPress={() => navigation.goBack()}
@@ -863,11 +990,19 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
               <Share2 size={18} color={NAVY} />
             </TouchableOpacity>
 
+            {/*
+              Heart — identical visual contract to HomeScreen:
+                • isLiked === true  → Heart filled RED (#DC2626)
+                • isLiked === false → Heart outline NAVY
+              Tapping triggers the same optimistic toggle + POST.
+            */}
             <TouchableOpacity
               style={styles.iconButton}
               onPress={toggleLike}
               disabled={likeLoading}
               activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={isLiked ? "Unlike" : "Like"}
             >
               <Animated.View style={{ transform: [{ scale: heartScale }] }}>
                 <Heart
@@ -881,7 +1016,7 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
           </View>
         </View>
 
-        {/* PAGINATION (animated dots) */}
+        {/* PAGINATION */}
         {mediaList.length > 1 && (
           <View style={styles.pagination} pointerEvents="none">
             {mediaList.map((m, index) => {
@@ -1001,7 +1136,16 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
 
         {/* SELLER */}
         <View style={styles.sellerSection}>
-          <View style={styles.sellerCard}>
+          <TouchableOpacity
+            onPress={() => {
+              if (!sellerId) {
+                Alert.alert("Error", "Seller information is unavailable.");
+                return;
+              }
+              navigation.navigate("PublicProfile", { userId: sellerId });
+            }}
+            style={styles.sellerCard}
+          >
             <View style={styles.sellerLeft}>
               <View style={styles.avatarRing}>
                 <View style={styles.sellerAvatar}>
@@ -1059,32 +1203,35 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
                 <MessageCircle size={18} color={NAVY} />
               )}
             </TouchableOpacity>
-          </View>
+          </TouchableOpacity>
+
           <TouchableOpacity
-  style={{
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    alignSelf: "flex-end",
-    marginTop: 12,
-    paddingVertical: 9,
-    paddingHorizontal: 13,
-    borderRadius: 12,
-    backgroundColor: "#FEF2F2",
-  }}
-  activeOpacity={0.7}
-  onPress={() => setReportVisible(true)}
->
-  <Flag size={15} color="#DC2626" />
-  <Text style={{
-    color: "#DC2626",
-    fontSize: 12,
-    fontWeight: "800",
-  }}>
-    Report Seller
-  </Text>
-</TouchableOpacity>
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              alignSelf: "flex-end",
+              marginTop: 12,
+              paddingVertical: 9,
+              paddingHorizontal: 13,
+              borderRadius: 12,
+              backgroundColor: "#FEF2F2",
+            }}
+            activeOpacity={0.7}
+            onPress={() => setReportVisible(true)}
+          >
+            <Flag size={15} color="#DC2626" />
+            <Text
+              style={{
+                color: "#DC2626",
+                fontSize: 12,
+                fontWeight: "800",
+              }}
+            >
+              Report Seller
+            </Text>
+          </TouchableOpacity>
         </View>
 
         {/* DESCRIPTION */}
@@ -1161,12 +1308,19 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
 
       {/* ================= BOTTOM SHEET ================= */}
 
-      <Animated.View style={[styles.sheet, { height: sheetAnim }]}>
+      <Animated.View
+        style={[
+          styles.sheet,
+          {
+            height: sheetAnim,
+            paddingBottom: Math.max(insets.bottom, 10),
+          },
+        ]}
+      >
         <View style={styles.sheetHandleBar} {...panResponder.panHandlers}>
           <View style={styles.sheetHandle} />
         </View>
 
-        {/* COLLAPSED */}
         <View style={styles.sheetCollapsed}>
           <View style={styles.sheetCollapsedLeft}>
             <Text style={styles.sheetLabel}>
@@ -1194,7 +1348,6 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
           </TouchableOpacity>
         </View>
 
-        {/* EXPANDED */}
         <View style={styles.sheetExpanded}>
           <Text style={styles.sheetTitle}>
             {t("productDetails.contactSeller", "Contact Seller")}
@@ -1317,210 +1470,142 @@ console.log("SERVER ORIGIN:", SERVER_ORIGIN);
           </View>
         </View>
       </Modal>
+
       <Modal
-  visible={reportVisible}
-  transparent
-  animationType="slide"
-  onRequestClose={() => setReportVisible(false)}
->
-  <Pressable
-    style={{
-      flex: 1,
-      backgroundColor: "rgba(0,0,0,0.55)",
-      justifyContent: "flex-end",
-    }}
-    onPress={() => setReportVisible(false)}
-  >
-    <Pressable
-      onPress={(e) => e.stopPropagation()}
-      style={{
-        backgroundColor: "#FFFFFF",
-        borderTopLeftRadius: 28,
-        borderTopRightRadius: 28,
-        padding: 22,
-        paddingBottom: 35,
-      }}
-    >
-      <View style={{
-        width: 42,
-        height: 5,
-        borderRadius: 5,
-        backgroundColor: "#E2E8F0",
-        alignSelf: "center",
-        marginBottom: 22,
-      }} />
+        visible={reportVisible}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setReportVisible(false)}
+      >
+        <View style={styles.reportRoot}>
+          <Pressable
+            style={styles.reportScrim}
+            onPress={() => setReportVisible(false)}
+          />
 
-      <View style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 12,
-        marginBottom: 8,
-      }}>
-        <View style={{
-          width: 44,
-          height: 44,
-          borderRadius: 14,
-          backgroundColor: "#FEF2F2",
-          alignItems: "center",
-          justifyContent: "center",
-        }}>
-          <Flag size={21} color="#DC2626" />
-        </View>
-
-        <View style={{ flex: 1 }}>
-          <Text style={{
-            fontSize: 19,
-            fontWeight: "900",
-            color: NAVY,
-          }}>
-            Report Seller
-          </Text>
-
-          <Text style={{
-            fontSize: 12,
-            color: "#94A3B8",
-            marginTop: 3,
-          }}>
-            Help us keep SOUMA safe
-          </Text>
-        </View>
-      </View>
-
-      <Text style={{
-        color: "#475569",
-        fontSize: 13,
-        fontWeight: "700",
-        marginTop: 20,
-        marginBottom: 12,
-      }}>
-        Why are you reporting this seller?
-      </Text>
-
-      {reportReasons.map((reason) => {
-        const selected = reportReason === reason.value;
-
-        return (
-          <TouchableOpacity
-            key={reason.value}
-            activeOpacity={0.7}
-            onPress={() => setReportReason(reason.value)}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: 13,
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: selected ? NAVY : "#E2E8F0",
-              backgroundColor: selected ? "#F1F5F9" : "#FFFFFF",
-              marginBottom: 8,
-            }}
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : "height"}
+            style={styles.reportKav}
+            pointerEvents="box-none"
           >
-            <Text style={{
-              color: NAVY,
-              fontSize: 13,
-              fontWeight: selected ? "800" : "600",
-            }}>
-              {reason.label}
-            </Text>
+            <View
+              style={[styles.reportSheet, { paddingBottom: insets.bottom + 16 }]}
+            >
+              <View style={styles.reportHandleWrap}>
+                <View style={styles.reportHandle} />
+              </View>
 
-            <View style={{
-              width: 19,
-              height: 19,
-              borderRadius: 10,
-              borderWidth: 2,
-              borderColor: selected ? NAVY : "#CBD5E1",
-              alignItems: "center",
-              justifyContent: "center",
-            }}>
-              {selected && (
-                <View style={{
-                  width: 9,
-                  height: 9,
-                  borderRadius: 5,
-                  backgroundColor: NAVY,
-                }} />
-              )}
+              <View style={styles.reportHeader}>
+                <View style={styles.reportIconWrap}>
+                  <Flag size={20} color={REPORT_DANGER} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.reportTitle}>Report Seller</Text>
+                  <Text style={styles.reportSubtitle}>
+                    Help us keep SOUMA safe
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setReportVisible(false)}
+                  hitSlop={10}
+                  style={styles.reportCloseBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
+                >
+                  <X size={18} color={REPORT_INK} />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView
+                style={styles.reportScroll}
+                contentContainerStyle={[
+                  styles.reportScrollContent,
+                  { paddingBottom: insets.bottom + 8 },
+                ]}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="interactive"
+              >
+                <Text style={styles.reportLabel}>
+                  Why are you reporting this seller?
+                </Text>
+
+                {reportReasons.map((reason) => {
+                  const selected = reportReason === reason.value;
+                  return (
+                    <TouchableOpacity
+                      key={reason.value}
+                      activeOpacity={0.7}
+                      onPress={() => setReportReason(reason.value)}
+                      style={[
+                        styles.reportReasonRow,
+                        selected && styles.reportReasonRowSelected,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.reportReasonText,
+                          selected && styles.reportReasonTextSelected,
+                        ]}
+                      >
+                        {reason.label}
+                      </Text>
+                      <View
+                        style={[
+                          styles.reportRadio,
+                          selected && styles.reportRadioSelected,
+                        ]}
+                      >
+                        {selected && <View style={styles.reportRadioDot} />}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+
+                <Text style={[styles.reportLabel, { marginTop: 16 }]}>
+                  Additional details (optional)
+                </Text>
+
+                <TextInput
+                  value={reportDescription}
+                  onChangeText={setReportDescription}
+                  placeholder="Tell us more about the issue..."
+                  placeholderTextColor="#94A3B8"
+                  multiline
+                  maxLength={1000}
+                  textAlignVertical="top"
+                  style={styles.reportInput}
+                />
+
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  disabled={!reportReason || reportLoading}
+                  onPress={submitSellerReport}
+                  style={[
+                    styles.reportSubmit,
+                    (!reportReason || reportLoading) &&
+                      styles.reportSubmitDisabled,
+                  ]}
+                >
+                  {reportLoading ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.reportSubmitText}>Submit Report</Text>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => setReportVisible(false)}
+                  style={styles.reportCancel}
+                >
+                  <Text style={styles.reportCancelText}>Cancel</Text>
+                </TouchableOpacity>
+              </ScrollView>
             </View>
-          </TouchableOpacity>
-        );
-      })}
-
-      <Text style={{
-        color: "#475569",
-        fontSize: 13,
-        fontWeight: "700",
-        marginTop: 12,
-        marginBottom: 9,
-      }}>
-        Additional details (optional)
-      </Text>
-
-      <TextInput
-        value={reportDescription}
-        onChangeText={setReportDescription}
-        placeholder="Tell us more about the issue..."
-        placeholderTextColor="#94A3B8"
-        multiline
-        maxLength={1000}
-        textAlignVertical="top"
-        style={{
-          minHeight: 95,
-          borderWidth: 1,
-          borderColor: "#E2E8F0",
-          borderRadius: 14,
-          padding: 13,
-          color: NAVY,
-          fontSize: 13,
-          backgroundColor: "#F8FAFC",
-        }}
-      />
-
-      <TouchableOpacity
-        activeOpacity={0.85}
-        disabled={!reportReason || reportLoading}
-        onPress={submitSellerReport}
-        style={{
-          height: 52,
-          borderRadius: 15,
-          backgroundColor: !reportReason ? "#CBD5E1" : "#DC2626",
-          alignItems: "center",
-          justifyContent: "center",
-          marginTop: 20,
-        }}
-      >
-        {reportLoading ? (
-          <ActivityIndicator color="#FFFFFF" />
-        ) : (
-          <Text style={{
-            color: "#FFFFFF",
-            fontSize: 14,
-            fontWeight: "900",
-          }}>
-            Submit Report
-          </Text>
-        )}
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        onPress={() => setReportVisible(false)}
-        style={{
-          alignItems: "center",
-          paddingVertical: 13,
-          marginTop: 5,
-        }}
-      >
-        <Text style={{
-          color: "#64748B",
-          fontSize: 13,
-          fontWeight: "700",
-        }}>
-          Cancel
-        </Text>
-      </TouchableOpacity>
-    </Pressable>
-  </Pressable>
-</Modal>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1535,8 +1620,125 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
   },
 
-  /* ---------- hero / media ---------- */
+  /* ---------- report modal ---------- */
+  reportRoot: { flex: 1, justifyContent: "flex-end" },
+  reportScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: SHEET_SCRIM,
+  },
+  reportKav: { width: "100%", justifyContent: "flex-end" },
+  reportSheet: {
+    backgroundColor: SHEET_BG,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    maxHeight: "85%",
+  },
+  reportHandleWrap: { alignItems: "center", paddingTop: 12, paddingBottom: 6 },
+  reportHandle: {
+    width: 42,
+    height: 5,
+    borderRadius: 5,
+    backgroundColor: REPORT_BORDER,
+  },
+  reportHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 20,
+    paddingBottom: 8,
+  },
+  reportIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: REPORT_DANGER_SOFT,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reportTitle: { fontSize: 19, fontWeight: "900", color: REPORT_INK },
+  reportSubtitle: { fontSize: 12, color: REPORT_MUTED, marginTop: 3 },
+  reportCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#F1F5F9",
+  },
+  reportScroll: { flexGrow: 0 },
+  reportScrollContent: { paddingHorizontal: 20, paddingTop: 12 },
+  reportLabel: {
+    color: "#475569",
+    fontSize: 13,
+    fontWeight: "700",
+    marginBottom: 12,
+  },
+  reportReasonRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: REPORT_BORDER,
+    backgroundColor: "#FFFFFF",
+    marginBottom: 8,
+    minHeight: 52,
+  },
+  reportReasonRowSelected: {
+    borderColor: NAVY,
+    backgroundColor: "#F1F5F9",
+  },
+  reportReasonText: {
+    flex: 1,
+    color: REPORT_INK,
+    fontSize: 13,
+    fontWeight: "600",
+    paddingRight: 10,
+  },
+  reportReasonTextSelected: { fontWeight: "800" },
+  reportRadio: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: "#CBD5E1",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reportRadioSelected: { borderColor: NAVY },
+  reportRadioDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: NAVY,
+  },
+  reportInput: {
+    minHeight: 100,
+    maxHeight: 180,
+    borderWidth: 1,
+    borderColor: REPORT_BORDER,
+    borderRadius: 14,
+    padding: 13,
+    color: REPORT_INK,
+    fontSize: 13,
+    backgroundColor: "#F8FAFC",
+  },
+  reportSubmit: {
+    height: 52,
+    borderRadius: 15,
+    backgroundColor: REPORT_DANGER,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 18,
+  },
+  reportSubmitDisabled: { backgroundColor: "#CBD5E1" },
+  reportSubmitText: { color: "#FFFFFF", fontSize: 14, fontWeight: "900" },
+  reportCancel: { alignItems: "center", paddingVertical: 14, marginTop: 4 },
+  reportCancelText: { color: REPORT_MUTED, fontSize: 13, fontWeight: "700" },
 
+  /* ---------- hero / media ---------- */
   heroContainer: {
     width: SCREEN_WIDTH,
     height: HERO_HEIGHT,
@@ -1545,36 +1747,20 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 32,
     overflow: "hidden",
   },
-
-  heroList: {
-    width: SCREEN_WIDTH,
-    height: HERO_HEIGHT,
-  },
-
-  // EXPLICIT pixel width: "100%" inside a horizontal FlatList collapses to 0
+  heroList: { width: SCREEN_WIDTH, height: HERO_HEIGHT },
   mediaSlide: {
     width: SCREEN_WIDTH,
     height: HERO_HEIGHT,
     backgroundColor: "#F1F5F9",
   },
-
-  mediaFill: {
-    width: SCREEN_WIDTH,
-    height: HERO_HEIGHT,
-  },
-
-  mediaBox: {
-    overflow: "hidden",
-    backgroundColor: "#F1F5F9",
-  },
-
+  mediaFill: { width: SCREEN_WIDTH, height: HERO_HEIGHT },
+  mediaBox: { overflow: "hidden", backgroundColor: "#F1F5F9" },
   mediaOverlay: {
     ...StyleSheet.absoluteFillObject,
     alignItems: "center",
     justifyContent: "center",
     gap: 10,
   },
-
   retryPill: {
     flexDirection: "row",
     alignItems: "center",
@@ -1584,20 +1770,13 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 999,
   },
-
-  retryPillText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: NAVY,
-  },
-
+  retryPillText: { fontSize: 13, fontWeight: "800", color: NAVY },
   videoIndicator: {
     ...StyleSheet.absoluteFillObject,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "rgba(0,0,0,0.12)",
   },
-
   playCircle: {
     width: 52,
     height: 52,
@@ -1611,12 +1790,7 @@ const styles = StyleSheet.create({
     shadowRadius: 16,
     elevation: 6,
   },
-
-  noMedia: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
+  noMedia: { alignItems: "center", justifyContent: "center" },
   heroFade: {
     position: "absolute",
     bottom: 0,
@@ -1624,24 +1798,19 @@ const styles = StyleSheet.create({
     right: 0,
     height: 100,
   },
-
   topBar: {
     position: "absolute",
-    top: 50,
+    top: 0,
     left: 0,
     right: 0,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 16,
+    paddingTop: 50,
     zIndex: 10,
   },
-
-  topBarRight: {
-    flexDirection: "row",
-    gap: 10,
-  },
-
+  topBarRight: { flexDirection: "row", gap: 10 },
   iconButton: {
     width: 42,
     height: 42,
@@ -1655,7 +1824,6 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 2,
   },
-
   pagination: {
     position: "absolute",
     bottom: 20,
@@ -1667,36 +1835,18 @@ const styles = StyleSheet.create({
     gap: 6,
     zIndex: 5,
   },
-
-  dot: {
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: LIME,
-  },
+  dot: { height: 6, borderRadius: 3, backgroundColor: LIME },
 
   /* ---------- content ---------- */
-
-  contentScroll: {
-    flex: 1,
-    zIndex: 2,
-  },
-
-  contentContainer: {
-    paddingTop: 24,
-    paddingHorizontal: 20,
-  },
-
-  titleSection: {
-    marginBottom: 20,
-  },
-
+  contentScroll: { flex: 1, zIndex: 2 },
+  contentContainer: { paddingTop: 24, paddingHorizontal: 20 },
+  titleSection: { marginBottom: 20 },
   titleRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "flex-start",
     marginBottom: 12,
   },
-
   name: {
     flex: 1,
     fontSize: 26,
@@ -1706,79 +1856,43 @@ const styles = StyleSheet.create({
     letterSpacing: -0.6,
     paddingRight: 14,
   },
-
-  priceBlock: {
-    alignItems: "flex-end",
-  },
-
+  priceBlock: { alignItems: "flex-end" },
   priceCurrency: {
     fontSize: 13,
     fontWeight: "800",
     color: "#64748B",
     marginBottom: 2,
   },
-
   price: {
     fontSize: 30,
     fontWeight: "900",
     color: NAVY,
     letterSpacing: -1,
   },
-
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     flexWrap: "wrap",
   },
-
-  metaItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-
+  metaItem: { flexDirection: "row", alignItems: "center", gap: 5 },
+  statusDot: { width: 7, height: 7, borderRadius: 4 },
   metaText: {
     fontSize: 13,
     fontWeight: "700",
     textTransform: "capitalize",
   },
-
-  metaDivider: {
-    color: "#CBD5E1",
-    fontSize: 13,
-    fontWeight: "700",
-  },
+  metaDivider: { color: "#CBD5E1", fontSize: 13, fontWeight: "700" },
 
   /* ---------- marquee ---------- */
-
   marqueeSection: {
     marginBottom: 28,
     marginHorizontal: -20,
     backgroundColor: "#FFFFFF",
   },
-
-  marqueeTrack: {
-    overflow: "hidden",
-    paddingVertical: 2,
-  },
-
-  marqueeContent: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-
-  marqueeSet: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-
+  marqueeTrack: { overflow: "hidden", paddingVertical: 2 },
+  marqueeContent: { flexDirection: "row", alignItems: "center" },
+  marqueeSet: { flexDirection: "row", alignItems: "center" },
   marqueeItem: {
     flexDirection: "row",
     alignItems: "center",
@@ -1787,22 +1901,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 10,
   },
-
   marqueeItemBordered: {
     borderRightWidth: 1,
     borderRightColor: "#E2E8F0",
   },
-
-  marqueeTextBox: {
-    gap: 2,
-  },
-
+  marqueeTextBox: { gap: 2 },
   marqueeValue: {
     fontSize: 14,
     fontWeight: "900",
     letterSpacing: -0.3,
   },
-
   marqueeLabel: {
     fontSize: 11,
     fontWeight: "700",
@@ -1812,11 +1920,7 @@ const styles = StyleSheet.create({
   },
 
   /* ---------- seller ---------- */
-
-  sellerSection: {
-    marginBottom: 24,
-  },
-
+  sellerSection: { marginBottom: 24 },
   sellerCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -1827,14 +1931,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: "rgba(11,11,208,0.35)",
   },
-
-  sellerLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-    flex: 1,
-  },
-
+  sellerLeft: { flexDirection: "row", alignItems: "center", gap: 14, flex: 1 },
   avatarRing: {
     position: "relative",
     padding: 3,
@@ -1842,7 +1939,6 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: LIME,
   },
-
   sellerAvatar: {
     width: 52,
     height: 52,
@@ -1852,18 +1948,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     overflow: "hidden",
   },
-
-  sellerAvatarImg: {
-    width: 52,
-    height: 52,
-  },
-
-  sellerAvatarText: {
-    color: LIME,
-    fontSize: 20,
-    fontWeight: "900",
-  },
-
+  sellerAvatarImg: { width: 52, height: 52 },
+  sellerAvatarText: { color: LIME, fontSize: 20, fontWeight: "900" },
   verifiedRing: {
     position: "absolute",
     bottom: -2,
@@ -1877,26 +1963,19 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: "#FFFFFF",
   },
-
-  sellerTextBox: {
-    gap: 4,
-    flex: 1,
-  },
-
+  sellerTextBox: { gap: 4, flex: 1 },
   sellerNameRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     flexWrap: "wrap",
   },
-
   sellerName: {
     fontSize: 16,
     fontWeight: "900",
     color: NAVY,
     letterSpacing: -0.2,
   },
-
   verifiedBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -1906,19 +1985,8 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 10,
   },
-
-  verifiedText: {
-    fontSize: 10,
-    fontWeight: "900",
-    color: NAVY,
-  },
-
-  sellerMeta: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#94A3B8",
-  },
-
+  verifiedText: { fontSize: 10, fontWeight: "900", color: NAVY },
+  sellerMeta: { fontSize: 13, fontWeight: "600", color: "#94A3B8" },
   sellerAction: {
     width: 44,
     height: 44,
@@ -1928,49 +1996,35 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginLeft: 10,
   },
-
-  sellerActionDisabled: {
-    opacity: 0.5,
-  },
+  sellerActionDisabled: { opacity: 0.5 },
 
   /* ---------- description ---------- */
-
-  descSection: {
-    marginBottom: 24,
-  },
-
+  descSection: { marginBottom: 24 },
   descHeader: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
     marginBottom: 14,
   },
-
   descAccentLine: {
     width: 4,
     height: 28,
     backgroundColor: LIME,
     borderRadius: 2,
   },
-
   descTitle: {
     fontSize: 18,
     fontWeight: "900",
     color: NAVY,
     letterSpacing: -0.4,
   },
-
-  descBody: {
-    paddingLeft: 16,
-  },
-
+  descBody: { paddingLeft: 16 },
   description: {
     color: "#475569",
     lineHeight: 26,
     fontSize: 15,
     fontWeight: "500",
   },
-
   readMoreBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -1982,19 +2036,10 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(4,4,94,0.04)",
     borderRadius: 10,
   },
-
-  readMoreText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: NAVY,
-  },
+  readMoreText: { fontSize: 13, fontWeight: "800", color: NAVY },
 
   /* ---------- seal ---------- */
-
-  sealSection: {
-    marginBottom: 20,
-  },
-
+  sealSection: { marginBottom: 20 },
   sealCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -2004,7 +2049,6 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: "rgba(185,250,60,0.15)",
   },
-
   sealIconWrap: {
     width: 48,
     height: 48,
@@ -2013,18 +2057,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
-  sealTextBox: {
-    flex: 1,
-  },
-
+  sealTextBox: { flex: 1 },
   sealTitle: {
     fontSize: 15,
     fontWeight: "900",
     color: NAVY,
     marginBottom: 3,
   },
-
   sealSub: {
     fontSize: 13,
     fontWeight: "600",
@@ -2033,7 +2072,6 @@ const styles = StyleSheet.create({
   },
 
   /* ---------- sheet ---------- */
-
   sheet: {
     position: "absolute",
     bottom: 0,
@@ -2051,20 +2089,17 @@ const styles = StyleSheet.create({
     borderTopColor: "rgba(4,4,94,0.06)",
     zIndex: 100,
   },
-
   sheetHandleBar: {
     width: "100%",
     alignItems: "center",
     paddingVertical: 12,
   },
-
   sheetHandle: {
     width: 40,
     height: 5,
     borderRadius: 3,
     backgroundColor: "#E2E8F0",
   },
-
   sheetCollapsed: {
     flexDirection: "row",
     alignItems: "center",
@@ -2072,11 +2107,7 @@ const styles = StyleSheet.create({
     paddingBottom: 20,
     gap: 14,
   },
-
-  sheetCollapsedLeft: {
-    flex: 1,
-  },
-
+  sheetCollapsedLeft: { flex: 1 },
   sheetLabel: {
     fontSize: 11,
     fontWeight: "800",
@@ -2084,26 +2115,14 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
     letterSpacing: 0.8,
   },
-
-  sheetPriceRow: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    marginTop: 2,
-  },
-
+  sheetPriceRow: { flexDirection: "row", alignItems: "baseline", marginTop: 2 },
   sheetPriceValue: {
     fontSize: 22,
     fontWeight: "900",
     color: NAVY,
     letterSpacing: -0.5,
   },
-
-  sheetPriceCurrency: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#64748B",
-  },
-
+  sheetPriceCurrency: { fontSize: 14, fontWeight: "700", color: "#64748B" },
   sheetCta: {
     flexDirection: "row",
     alignItems: "center",
@@ -2118,19 +2137,8 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 4,
   },
-
-  sheetCtaText: {
-    color: NAVY,
-    fontSize: 15,
-    fontWeight: "900",
-  },
-
-  sheetExpanded: {
-    paddingHorizontal: 20,
-    paddingTop: 8,
-    paddingBottom: 30,
-  },
-
+  sheetCtaText: { color: NAVY, fontSize: 15, fontWeight: "900" },
+  sheetExpanded: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 30 },
   sheetTitle: {
     fontSize: 18,
     fontWeight: "900",
@@ -2138,7 +2146,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginBottom: 4,
   },
-
   sheetSubtitle: {
     fontSize: 13,
     fontWeight: "600",
@@ -2146,13 +2153,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginBottom: 24,
   },
-
-  sheetActionsRow: {
-    flexDirection: "row",
-    gap: 10,
-    marginBottom: 16,
-  },
-
+  sheetActionsRow: { flexDirection: "row", gap: 10, marginBottom: 16 },
   sheetActionBtn: {
     flex: 1,
     alignItems: "center",
@@ -2161,7 +2162,6 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 1.5,
   },
-
   sheetActionPrimary: {
     backgroundColor: LIME,
     borderColor: "rgba(185,250,60,0.3)",
@@ -2171,79 +2171,49 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 3,
   },
-
   sheetActionSecondary: {
     backgroundColor: "#FAFBFF",
     borderColor: "rgba(4,4,94,0.08)",
   },
-
-  sheetActionLabel: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: NAVY,
-  },
-
+  sheetActionLabel: { fontSize: 13, fontWeight: "800", color: NAVY },
   sheetCancel: {
     alignItems: "center",
     paddingVertical: 12,
     borderRadius: 14,
     backgroundColor: "#F1F5F9",
   },
-
-  sheetCancelText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#64748B",
-  },
+  sheetCancelText: { fontSize: 14, fontWeight: "800", color: "#64748B" },
 
   /* ---------- states ---------- */
-
   center: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "#FFFFFF",
   },
-
   loadingText: {
     marginTop: 14,
     color: "#64748B",
     fontSize: 15,
     fontWeight: "600",
   },
-
   errorTitle: {
     fontSize: 18,
     fontWeight: "800",
     color: NAVY,
     marginBottom: 20,
   },
-
   retryButton: {
     paddingHorizontal: 28,
     paddingVertical: 13,
     backgroundColor: NAVY,
     borderRadius: 14,
   },
-
-  retryText: {
-    color: "#FFFFFF",
-    fontWeight: "800",
-    fontSize: 15,
-  },
+  retryText: { color: "#FFFFFF", fontWeight: "800", fontSize: 15 },
 
   /* ---------- fullscreen viewer ---------- */
-
-  viewerContainer: {
-    flex: 1,
-    backgroundColor: "#000",
-  },
-
-  viewerList: {
-    flex: 1,
-  },
-
-  // Explicit pixel sizes – percentages collapse in horizontal lists
+  viewerContainer: { flex: 1, backgroundColor: "#000" },
+  viewerList: { flex: 1 },
   viewerSlide: {
     width: SCREEN_WIDTH,
     height: SCREEN_HEIGHT,
@@ -2251,13 +2221,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "#000",
   },
-
   viewerMedia: {
     width: SCREEN_WIDTH,
     height: VIEWER_MEDIA_HEIGHT,
     backgroundColor: "#000",
   },
-
   viewerCloseBtn: {
     position: "absolute",
     top: 52,
@@ -2272,7 +2240,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.1)",
   },
-
   viewerCounter: {
     position: "absolute",
     top: 60,
@@ -2281,14 +2248,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     zIndex: 90,
   },
-
   viewerCounterText: {
     color: "#FFFFFF",
     fontSize: 14,
     fontWeight: "800",
     letterSpacing: 1,
   },
-
   viewerPagination: {
     position: "absolute",
     bottom: 44,
@@ -2300,14 +2265,12 @@ const styles = StyleSheet.create({
     gap: 8,
     zIndex: 100,
   },
-
   viewerDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
     backgroundColor: "rgba(255,255,255,0.2)",
   },
-
   viewerDotActive: {
     backgroundColor: LIME,
     width: 22,

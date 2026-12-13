@@ -146,7 +146,7 @@ export default function NotificationBell({
         onPress={handlePress}
       >
         <Animated.View style={{ transform: [{ scale }] }}>
-          <Bell size={20} color="white" />
+          <Bell size={20} color="#0C6B43" />
         </Animated.View>
 
         {unreadCount > 0 && (
@@ -166,11 +166,12 @@ const styles = StyleSheet.create({
     width: 46,
     height: 46,
     borderRadius: 16,
-    backgroundColor: "rgba(255,255,255,0.12)",
+    backgroundColor: "transparent",
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.15)",
+    
+    
+    borderColor: "green",
   },
 
   badge: {

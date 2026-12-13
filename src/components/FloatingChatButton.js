@@ -29,7 +29,7 @@ const DRAG_LIMIT = 45;
 
 // Screens where the floating chat BUTTON should be hidden.
 // The toast will still be shown on these screens.
-const HIDDEN_SCREENS = ["ProductDetails","add", "Create", "Nearby","Profile","ChatList","Chat"];
+const HIDDEN_SCREENS = ["ProductDetails","add","PublicProfile", "Create", "Nearby","Profile","ChatList","Chat"];
 
 export default function FloatingChatButton() {
   const { tabBarTotalHeight } = useResponsiveLayout();

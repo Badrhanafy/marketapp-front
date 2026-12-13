@@ -27,6 +27,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import * as ImagePicker from "expo-image-picker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 
@@ -50,6 +51,7 @@ import {
   QrCode,
   Settings2,
   Share2,
+  Camera,
   User as UserIcon,
   X,
 } from "lucide-react-native";
@@ -63,11 +65,10 @@ import QRCode from "react-native-qrcode-svg";
 
 import headerBg from "../../../assets/images/headerbg.jpg";
 
-// Replace with your actual public domain / deep link.
 const PUBLIC_PROFILE_URL = "http://192.168.8.28:8000";
 
 /* ──────────────────────────────────────────────────────────────
-   Palette: same blue gradient system as HomeScreen
+   Palette (unchanged)
    ────────────────────────────────────────────────────────────── */
 const PRIMARY = "#2563EB";
 const PRIMARY_DARK = "#1D4ED8";
@@ -98,11 +99,14 @@ const ON_HERO_SOFT = "rgba(255,255,255,0.82)";
 /* ── Layout constants ── */
 const PAGE_PADDING = 18;
 const SHEET_RADIUS = 34;
-const AVATAR = 96; // inner photo
+const AVATAR = 96;
 const AVATAR_RING = 5;
 const AVATAR_OUTER = AVATAR + AVATAR_RING * 2;
 const AVATAR_ZONE = AVATAR_OUTER + 10;
 const TOP_BAR_CONTENT = 42;
+
+/* ── Avatar upload limits ── */
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB
 
 const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
 
@@ -111,7 +115,6 @@ const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
 /* ------------------------------------------------------------------ */
 const buildMediaUrl = (mediaItem) => {
   if (!mediaItem) return null;
-
   if (mediaItem.path) {
     const base = media_URL?.endsWith("/")
       ? media_URL.slice(0, -1)
@@ -121,13 +124,11 @@ const buildMediaUrl = (mediaItem) => {
       : mediaItem.path;
     return `${base}/storage/${cleanPath}`;
   }
-
   if (mediaItem.url) {
     return mediaItem.url
       .replace("localhost", "192.168.8.2")
       .replace("127.0.0.1", "192.168.8.2");
   }
-
   return null;
 };
 
@@ -138,14 +139,55 @@ const getFirstImage = (product) => {
   return buildMediaUrl(firstImage);
 };
 
+/**
+ * Best-effort MIME detection from the picked asset.
+ * Prefers `asset.mimeType` → file extension → safe default.
+ */
+const MIME_BY_EXT = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  heic: "image/heic",
+  heif: "image/heif",
+};
+
+const resolveAssetMime = (asset) => {
+  if (asset?.mimeType?.startsWith("image/")) return asset.mimeType;
+  const ext = (asset?.fileName || asset?.uri || "")
+    .split("?")[0]
+    .split(".")
+    .pop()
+    ?.toLowerCase();
+  return MIME_BY_EXT[ext] || "image/jpeg";
+};
+
+const resolveAssetName = (asset, mime) => {
+  if (asset?.fileName) return asset.fileName;
+  const ext = mime.split("/")[1] || "jpg";
+  return `avatar-${Date.now()}.${ext}`;
+};
+
+const isEmailValid = (value) =>
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
+
+const isPhoneValid = (value) => {
+  const digits = String(value || "").replace(/[^\d]/g, "");
+  return digits.length === 0 || digits.length >= 6;
+};
+
 const LANGUAGES = [
   { code: "en", key: "profile.english", label: "English" },
   { code: "fr", key: "profile.french", label: "Français" },
   { code: "ar", key: "profile.arabic", label: "العربية" },
 ];
 
+const devLog = (...args) => {
+  if (__DEV__) console.log(...args);
+};
+
 /* ------------------------------------------------------------------ */
-/* Small presentational pieces                                         */
+/* Small presentational pieces (unchanged)                             */
 /* ------------------------------------------------------------------ */
 function GradientButton({
   onPress,
@@ -212,7 +254,7 @@ function SheetHeader({ title, subtitle, onClose, theme }) {
   );
 }
 
-function Field({ label, icon: Icon, theme, ...inputProps }) {
+function Field({ label, icon: Icon, theme, error, ...inputProps }) {
   const [focused, setFocused] = useState(false);
   return (
     <View style={styles.field}>
@@ -224,11 +266,18 @@ function Field({ label, icon: Icon, theme, ...inputProps }) {
           styles.fieldBox,
           {
             backgroundColor: theme.fieldBg,
-            borderColor: focused ? theme.primary : theme.fieldBorder,
+            borderColor: error
+              ? RED
+              : focused
+              ? theme.primary
+              : theme.fieldBorder,
           },
         ]}
       >
-        <Icon size={17} color={focused ? theme.primary : theme.mutedText} />
+        <Icon
+          size={17}
+          color={error ? RED : focused ? theme.primary : theme.mutedText}
+        />
         <TextInput
           {...inputProps}
           onFocus={() => setFocused(true)}
@@ -238,6 +287,11 @@ function Field({ label, icon: Icon, theme, ...inputProps }) {
           selectionColor={theme.primary}
         />
       </View>
+      {error ? (
+        <Text style={styles.fieldError} numberOfLines={2}>
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -318,7 +372,6 @@ function SectionTitle({ title, subtitle, count, theme }) {
   );
 }
 
-/* Image-first tile used for both "my products" and "liked" rows */
 function ProductTile({
   image,
   name,
@@ -368,7 +421,6 @@ function ProductTile({
   );
 }
 
-/* Entrance animation: fade + slide up */
 function FadeInUp({ delay = 0, distance = 18, style, children }) {
   const anim = useRef(new Animated.Value(0)).current;
 
@@ -404,7 +456,6 @@ function FadeInUp({ delay = 0, distance = 18, style, children }) {
   );
 }
 
-/* Pulsing placeholder tiles shown while products load */
 function SkeletonRow({ size, theme }) {
   const pulse = useRef(new Animated.Value(0.45)).current;
 
@@ -458,7 +509,6 @@ function SkeletonRow({ size, theme }) {
   );
 }
 
-/* Four corner brackets that frame the QR code like a scanner viewfinder */
 function QrCorners({ color, size = 26, thickness = 4, radius = 10 }) {
   const base = { position: "absolute", width: size, height: size, borderColor: color };
   return (
@@ -491,7 +541,6 @@ function QrCorners({ color, size = 26, thickness = 4, radius = 10 }) {
   );
 }
 
-/* Avatar used in header + QR card: photo if available, gradient initial otherwise */
 function AvatarCircle({ uri, initial, size, fontSize }) {
   const common = { width: size, height: size, borderRadius: size / 2 };
   if (uri) {
@@ -509,7 +558,6 @@ function AvatarCircle({ uri, initial, size, fontSize }) {
   );
 }
 
-/* Modal card that shows the user's public-profile QR code */
 function QrModal({ visible, onClose, theme, user, avatarUri, url, initial, width, t }) {
   const scale = useRef(new Animated.Value(0.9)).current;
   const qrSize = clamp(Math.round(width * 0.56), 170, 230);
@@ -531,7 +579,7 @@ function QrModal({ visible, onClose, theme, user, avatarUri, url, initial, width
     try {
       await Share.share({ message: url, url });
     } catch (error) {
-      console.log("SHARE PROFILE ERROR:", error);
+      devLog("SHARE PROFILE ERROR:", error);
     }
   };
 
@@ -547,7 +595,6 @@ function QrModal({ visible, onClose, theme, user, avatarUri, url, initial, width
         style={[styles.qrOverlay, { backgroundColor: theme.modalOverlay }]}
         onPress={onClose}
       >
-        {/* Inner Pressable swallows taps so touching the card doesn't close it */}
         <Pressable onPress={() => {}} style={styles.qrCardWrap}>
           <Animated.View
             style={[
@@ -559,7 +606,6 @@ function QrModal({ visible, onClose, theme, user, avatarUri, url, initial, width
               },
             ]}
           >
-            {/* Gradient banner */}
             <LinearGradient
               colors={HERO_GRADIENT}
               start={{ x: 0, y: 0 }}
@@ -608,10 +654,9 @@ function QrModal({ visible, onClose, theme, user, avatarUri, url, initial, width
               </Text>
             </LinearGradient>
 
-            {/* Avatar overlapping the banner */}
             <View style={styles.qrAvatarWrap}>
               <View style={[styles.qrAvatarRing, { backgroundColor: theme.surface }]}>
-                <AvatarCircle uri={avatarUri} initial={initial} size={70} fontSize={28} />
+                <AvatarCircle uri={avatarUri} initial={initial} size={76} fontSize={28} />
               </View>
             </View>
 
@@ -627,7 +672,6 @@ function QrModal({ visible, onClose, theme, user, avatarUri, url, initial, width
               </View>
             ) : null}
 
-            {/* QR frame (always white so it scans in dark mode too) */}
             <View style={styles.qrFrameOuter}>
               <QrCorners color={theme.primary} />
               <View style={styles.qrFrameInner}>
@@ -699,8 +743,8 @@ export default function ProfileScreen({ navigation }) {
   const publicProfileUrl = user?.id ? `${PUBLIC_PROFILE_URL}/u/${user.id}` : "";
 
   /* ---- Geometry ---- */
-  const SPACER = insets.top + 220; // area where the hero shows through
-  const HEADER_H = SPACER + 340; // extra height covers pull-to-refresh overscroll
+  const SPACER = insets.top + 220;
+  const HEADER_H = SPACER + 340;
   const TOP_BAR_H = insets.top + 8 + TOP_BAR_CONTENT + 10;
   const tile = {
     w: clamp(Math.round(width * 0.4), 140, 190),
@@ -720,7 +764,6 @@ export default function ProfileScreen({ navigation }) {
     }).start();
   }, [avatarScale]);
 
-  // Header moves at half speed so the sheet slides over it
   const headerTranslate = scrollY.interpolate({
     inputRange: [0, SPACER],
     outputRange: [0, -SPACER * 0.5],
@@ -739,14 +782,13 @@ export default function ProfileScreen({ navigation }) {
     extrapolate: "clamp",
   });
 
-  // Solid top bar fades in just before the sheet reaches it
   const barOpacity = scrollY.interpolate({
     inputRange: [SPACER - 110, SPACER - 30],
     outputRange: [0, 1],
     extrapolate: "clamp",
   });
 
-  /* ---- Theme bundle (light matches HomeScreen, dark keeps app colors) ---- */
+  /* ---- Theme bundle ---- */
   const theme = useMemo(
     () => ({
       pageBg: isDark ? colors.background : WHITE,
@@ -784,6 +826,12 @@ export default function ProfileScreen({ navigation }) {
   const [phone, setPhone] = useState("");
   const [city, setCity] = useState("");
   const [updateLoading, setUpdateLoading] = useState(false);
+  const [formErrors, setFormErrors] = useState({});
+
+  const [avatarLoading, setAvatarLoading] = useState(false);
+  // Optimistic avatar preview used while upload is in-flight and right after
+  const [avatarPreview, setAvatarPreview] = useState(null);
+  const [avatarVersion, setAvatarVersion] = useState(0); // cache-busting
 
   const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(false);
@@ -796,6 +844,10 @@ export default function ProfileScreen({ navigation }) {
 
   const [qrModalVisible, setQrModalVisible] = useState(false);
 
+  // Guards in-flight avatar uploads against double taps
+  const avatarUploadingRef = useRef(false);
+  const avatarAbortRef = useRef(null);
+
   /* Sync form with auth user */
   useEffect(() => {
     if (user) {
@@ -806,10 +858,34 @@ export default function ProfileScreen({ navigation }) {
     }
   }, [user]);
 
+  /* Reset form state every time the edit sheet is opened.
+     Prevents stale edits from a previous cancelled session. */
+  useEffect(() => {
+    if (modalVisible && user) {
+      setName(user.name || "");
+      setEmail(user.email || "");
+      setPhone(user.phone || "");
+      setCity(user.city || "");
+      setFormErrors({});
+    }
+  }, [modalVisible, user]);
+
   useEffect(() => {
     const handler = (lng) => setCurrentLanguage(lng);
     i18n.on("languageChanged", handler);
     return () => i18n.off("languageChanged", handler);
+  }, []);
+
+  /* Cancel any in-flight avatar upload on unmount */
+  useEffect(() => {
+    return () => {
+      if (avatarAbortRef.current) {
+        try {
+          avatarAbortRef.current.abort();
+        } catch (_) {}
+        avatarAbortRef.current = null;
+      }
+    };
   }, []);
 
   /* ---- Data ---- */
@@ -820,7 +896,7 @@ export default function ProfileScreen({ navigation }) {
       const list = response.data?.products || [];
       setProducts(Array.isArray(list) ? list : []);
     } catch (error) {
-      console.log("MY PRODUCTS ERROR:", error.response?.data || error.message);
+      devLog("MY PRODUCTS ERROR:", error.response?.data || error.message);
     } finally {
       setProductsLoading(false);
     }
@@ -833,7 +909,7 @@ export default function ProfileScreen({ navigation }) {
       const list = response.data?.products || [];
       setLikedProducts(Array.isArray(list) ? list : []);
     } catch (error) {
-      console.log("LIKED PRODUCTS ERROR:", error.response?.data || error.message);
+      devLog("LIKED PRODUCTS ERROR:", error.response?.data || error.message);
     } finally {
       setLikedLoading(false);
     }
@@ -851,13 +927,293 @@ export default function ProfileScreen({ navigation }) {
     fetchLikedProducts();
   }, [fetchMyProducts, fetchLikedProducts]);
 
-  const openEditProfile = () => {
-    setName(user?.name || "");
-    setEmail(user?.email || "");
-    setPhone(user?.phone || "");
-    setCity(user?.city || "");
+  /* ---- Avatar upload (restructured) ---- */
+
+  /**
+   * Uploads a picked asset to /UpdateProfile as multipart.
+   * - Aborts any previous in-flight upload
+   * - Shows optimistic preview while uploading
+   * - Rolls back preview on failure
+   * - Bumps `avatarVersion` to bust image cache
+   */
+  const uploadAvatar = useCallback(
+    async (asset) => {
+      // Guard: prevent concurrent uploads
+      if (avatarUploadingRef.current) return;
+      avatarUploadingRef.current = true;
+      setAvatarLoading(true);
+
+      // Optimistic preview
+      const previousPreview = avatarPreview;
+      setAvatarPreview(asset.uri);
+
+      // Build multipart body
+      const mime = resolveAssetMime(asset);
+      const fileName = resolveAssetName(asset, mime);
+
+      const formData = new FormData();
+      formData.append("_method", "PUT");
+      formData.append("avatar", {
+        uri: asset.uri,
+        name: fileName,
+        type: mime,
+      });
+
+      // Prepare abort
+      const controller = new AbortController();
+      avatarAbortRef.current = controller;
+
+      try {
+        const response = await api.post("/UpdateProfile", formData, {
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "multipart/form-data",
+          },
+          signal: controller.signal,
+          transformRequest: (d) => d, // let RN set boundary
+        });
+
+        const updatedUser = response.data?.user;
+        if (updatedUser) {
+          updateUser(updatedUser);
+        }
+
+        // Cache-bust so the new avatar is fetched even if the URL is identical
+        setAvatarVersion((v) => v + 1);
+        devLog("AVATAR UPLOAD SUCCESS");
+      } catch (error) {
+        // Abort is a normal cancellation — don't alert
+        if (error?.name === "AbortError" || error?.code === "ERR_CANCELED") {
+          devLog("AVATAR UPLOAD ABORTED");
+          setAvatarPreview(previousPreview);
+          return;
+        }
+
+        devLog(
+          "AVATAR UPLOAD ERROR:",
+          error.response?.data || error.message
+        );
+
+        // Roll back optimistic preview
+        setAvatarPreview(previousPreview);
+
+        const serverErrors = error.response?.data?.errors;
+        const serverMsg =
+          (serverErrors && Object.values(serverErrors).flat().join("\n")) ||
+          error.response?.data?.message;
+
+        Alert.alert(
+          t("common.error"),
+          serverMsg || t("profile.avatarUploadFailed", {
+            defaultValue: "Could not update your avatar. Please try again.",
+          })
+        );
+      } finally {
+        if (avatarAbortRef.current === controller) {
+          avatarAbortRef.current = null;
+        }
+        avatarUploadingRef.current = false;
+        setAvatarLoading(false);
+      }
+    },
+    [avatarPreview, t, updateUser]
+  );
+
+  /**
+   * Opens the image picker, validates the picked asset,
+   * then triggers upload. All guards live here so uploadAvatar
+   * stays a pure "I have an asset, upload it" function.
+   */
+  const pickAvatar = useCallback(async () => {
+    if (avatarLoading) return;
+
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert(
+          t("common.error"),
+          t("profile.galleryPermissionRequired", {
+            defaultValue: "Gallery permission is required to choose a photo.",
+          })
+        );
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+        exif: false,
+      });
+
+      if (result.canceled || !result.assets?.length) return;
+
+      const asset = result.assets[0];
+
+      // Validate size before burning bandwidth
+      const size = asset.fileSize ?? asset.size ?? 0;
+      if (size && size > MAX_AVATAR_BYTES) {
+        Alert.alert(
+          t("common.error"),
+          t("profile.avatarTooLarge", {
+            defaultValue: "Please choose an image under 5 MB.",
+          })
+        );
+        return;
+      }
+
+      await uploadAvatar(asset);
+    } catch (error) {
+      devLog("PICK AVATAR ERROR:", error);
+    }
+  }, [avatarLoading, t, uploadAvatar]);
+
+  /* ---- Edit profile (restructured with validation + dirty tracking) ---- */
+
+  /**
+   * Computes validation errors for the current form values.
+   * Returns an empty object when the form is valid.
+   */
+  const validateForm = useCallback(() => {
+    const errs = {};
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+
+    if (!trimmedName) {
+      errs.name = t("profile.errors.nameRequired", {
+        defaultValue: "Name is required.",
+      });
+    } else if (trimmedName.length < 2) {
+      errs.name = t("profile.errors.nameTooShort", {
+        defaultValue: "Name is too short.",
+      });
+    }
+
+    if (trimmedEmail && !isEmailValid(trimmedEmail)) {
+      errs.email = t("profile.errors.emailInvalid", {
+        defaultValue: "Enter a valid email address.",
+      });
+    }
+
+    if (!isPhoneValid(phone)) {
+      errs.phone = t("profile.errors.phoneInvalid", {
+        defaultValue: "Enter a valid phone number.",
+      });
+    }
+
+    return errs;
+  }, [name, email, phone, t]);
+
+  /** True when the form differs from the current user and is valid. */
+  const isFormDirty = useMemo(() => {
+    if (!user) return false;
+    return (
+      name.trim() !== (user.name || "").trim() ||
+      email.trim() !== (user.email || "").trim() ||
+      phone.trim() !== (user.phone || "").trim() ||
+      city.trim() !== (user.city || "").trim()
+    );
+  }, [user, name, email, phone, city]);
+
+  const canSave = isFormDirty && !updateLoading;
+
+  const openEditProfile = useCallback(() => {
+    // The reset effect above handles the actual value sync
     setModalVisible(true);
-  };
+  }, []);
+
+  const closeEditProfile = useCallback(() => {
+    setModalVisible(false);
+    setFormErrors({});
+  }, []);
+
+  const updateProfile = useCallback(async () => {
+    if (updateLoading) return;
+
+    const errs = validateForm();
+    setFormErrors(errs);
+
+    if (Object.keys(errs).length > 0) {
+      Alert.alert(
+        t("common.error"),
+        Object.values(errs).join("\n")
+      );
+      return;
+    }
+
+    if (!isFormDirty) {
+      closeEditProfile();
+      return;
+    }
+
+    try {
+      setUpdateLoading(true);
+
+      const payload = {
+        name: name.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        city: city.trim(),
+      };
+
+      const response = await api.put("/UpdateProfile", payload);
+      const updatedUser = response.data?.user;
+
+      if (updatedUser) {
+        updateUser(updatedUser);
+      }
+
+      closeEditProfile();
+      Alert.alert(
+        t("common.success"),
+        t("profile.profileUpdated", { defaultValue: "Profile updated." })
+      );
+    } catch (error) {
+      devLog(
+        "UPDATE PROFILE ERROR:",
+        error.response?.data || error.message
+      );
+
+      const serverErrors = error.response?.data?.errors;
+      if (serverErrors) {
+        // Map Laravel-style field errors back onto the form
+        const mapped = {};
+        Object.keys(serverErrors).forEach((field) => {
+          if (["name", "email", "phone", "city"].includes(field)) {
+            mapped[field] = serverErrors[field].join("\n");
+          }
+        });
+        setFormErrors(mapped);
+
+        Alert.alert(
+          t("common.error"),
+          Object.values(serverErrors).flat().join("\n")
+        );
+      } else {
+        Alert.alert(
+          t("common.error"),
+          error.response?.data?.message ||
+            t("profile.failedToUpdate", {
+              defaultValue: "Failed to update profile.",
+            })
+        );
+      }
+    } finally {
+      setUpdateLoading(false);
+    }
+  }, [
+    updateLoading,
+    validateForm,
+    t,
+    isFormDirty,
+    name,
+    email,
+    phone,
+    city,
+    updateUser,
+    closeEditProfile,
+  ]);
 
   const changeLanguage = useCallback(async (code) => {
     try {
@@ -866,44 +1222,16 @@ export default function ProfileScreen({ navigation }) {
       setCurrentLanguage(code);
       setLanguageModalVisible(false);
     } catch (error) {
-      console.log("CHANGE LANGUAGE ERROR:", error);
+      devLog("CHANGE LANGUAGE ERROR:", error);
     }
   }, []);
 
-  const updateProfile = async () => {
-    try {
-      setUpdateLoading(true);
-      const response = await api.put("/UpdateProfile", {
-        name: name.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        city: city.trim(),
-      });
-      updateUser(response.data.user);
-      setModalVisible(false);
-      Alert.alert(t("common.success"), t("profile.profileUpdated"));
-    } catch (error) {
-      console.log("UPDATE PROFILE ERROR:", error.response?.data || error.message);
-      const errors = error.response?.data?.errors;
-      if (errors) {
-        Alert.alert(t("common.error"), Object.values(errors).flat().join("\n"));
-      } else {
-        Alert.alert(
-          t("common.error"),
-          error.response?.data?.message || t("profile.failedToUpdate")
-        );
-      }
-    } finally {
-      setUpdateLoading(false);
-    }
-  };
-
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     Alert.alert(t("profile.logout"), t("profile.logoutConfirm"), [
       { text: t("common.cancel"), style: "cancel" },
       { text: t("profile.logout"), style: "destructive", onPress: logout },
     ]);
-  };
+  }, [t, logout]);
 
   /* ---- Status helpers ---- */
   const getTileStatus = (status) => {
@@ -938,7 +1266,25 @@ export default function ProfileScreen({ navigation }) {
     currentLanguage.toUpperCase();
 
   const initial = user?.name ? user.name.charAt(0).toUpperCase() : "U";
-  const avatarUri = user?.avatar_url || user?.avatar || user?.photo || null;
+
+  // Final avatar URI: optimistic preview wins while uploading,
+  // otherwise fall back to the server-provided avatar.
+  const avatarUri = useMemo(() => {
+    if (avatarPreview) return avatarPreview;
+
+    const remote =
+      user?.avatar_url ||
+      (user?.avatar
+        ? `${media_URL.replace(/\/$/, "")}/storage/${user.avatar.replace(/^\//, "")}`
+        : user?.photo || null);
+
+    if (!remote) return null;
+
+    // Cache-bust after upload so Image refetches even if URL is identical
+    if (avatarVersion === 0) return remote;
+    const sep = remote.includes("?") ? "&" : "?";
+    return `${remote}${sep}v=${avatarVersion}`;
+  }, [avatarPreview, user, avatarVersion]);
 
   const statItems = [
     { key: "products", value: products.length, label: t("profile.products") },
@@ -1045,6 +1391,7 @@ export default function ProfileScreen({ navigation }) {
             text: t("profile.noProductsSub"),
             action: (
               <GradientButton
+              onPress={()=>{navigation.navigate("Create")}}
                 icon={Plus}
                 label={t("profile.addProduct")}
                 height={46}
@@ -1085,7 +1432,6 @@ export default function ProfileScreen({ navigation }) {
     <View style={[styles.container, { backgroundColor: theme.pageBg }]}>
       <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
 
-      {/* ── Fixed hero header (parallax) ── */}
       <Animated.View
         pointerEvents="none"
         style={[
@@ -1122,7 +1468,6 @@ export default function ProfileScreen({ navigation }) {
           />
         </ImageBackground>
 
-        {/* welcome text */}
         <Animated.View
           style={[
             styles.welcome,
@@ -1142,7 +1487,6 @@ export default function ProfileScreen({ navigation }) {
         </Animated.View>
       </Animated.View>
 
-      {/* ── Scroll content: transparent spacer + rounded sheet ── */}
       <Animated.ScrollView
         style={styles.flex}
         contentContainerStyle={styles.scrollContent}
@@ -1163,10 +1507,8 @@ export default function ProfileScreen({ navigation }) {
           { useNativeDriver: true }
         )}
       >
-        {/* Lets the hero show through */}
         <View style={{ height: SPACER }} pointerEvents="none" />
 
-        {/* Rounded sheet top + avatar */}
         <View style={{ height: AVATAR_ZONE }}>
           <View
             pointerEvents="none"
@@ -1193,20 +1535,48 @@ export default function ProfileScreen({ navigation }) {
                 },
               ]}
             >
-              <AvatarCircle uri={avatarUri} initial={initial} size={AVATAR} fontSize={38} />
-              <View style={[styles.onlineDot, { borderColor: theme.surface }]} />
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={pickAvatar}
+                disabled={avatarLoading}
+                style={{ position: "relative" }}
+                accessibilityRole="button"
+                accessibilityLabel={t("profile.changeAvatar", {
+                  defaultValue: "Change profile photo",
+                })}
+              >
+                <AvatarCircle
+                  uri={avatarUri}
+                  initial={initial}
+                  size={AVATAR}
+                  fontSize={38}
+                />
+
+                {/* Overlay spinner while uploading */}
+                {avatarLoading ? (
+                  <View style={styles.avatarUploadOverlay}>
+                    <ActivityIndicator size="small" color={WHITE} />
+                  </View>
+                ) : null}
+
+                <View style={styles.avatarCameraButton}>
+                  {avatarLoading ? (
+                    <ActivityIndicator size="small" color={WHITE} />
+                  ) : (
+                    <Camera size={17} color={WHITE} strokeWidth={2.5} />
+                  )}
+                </View>
+              </TouchableOpacity>
             </Animated.View>
           </View>
         </View>
 
-        {/* Sheet body */}
         <View
           style={[
             styles.sheetBody,
             { backgroundColor: theme.pageBg, minHeight: height - TOP_BAR_H },
           ]}
         >
-          {/* Identity */}
           <FadeInUp delay={120} style={styles.identity}>
             <Text
               style={[styles.cardName, { color: theme.titleText }]}
@@ -1232,7 +1602,6 @@ export default function ProfileScreen({ navigation }) {
               </View>
             ) : null}
 
-            {/* Quick actions */}
             <View style={styles.quickRow}>
               <TouchableOpacity
                 activeOpacity={0.85}
@@ -1266,7 +1635,6 @@ export default function ProfileScreen({ navigation }) {
             </View>
           </FadeInUp>
 
-          {/* Stats card */}
           <FadeInUp delay={220} style={styles.padded}>
             <View style={[styles.statsCard, { borderColor: theme.lightLine }]}>
               {statItems.map((item, i) => (
@@ -1289,7 +1657,6 @@ export default function ProfileScreen({ navigation }) {
             </View>
           </FadeInUp>
 
-          {/* Account */}
           <FadeInUp delay={320} style={[styles.section, styles.padded]}>
             <SectionTitle title={t("profile.account")} theme={theme} />
 
@@ -1343,7 +1710,6 @@ export default function ProfileScreen({ navigation }) {
             </View>
           </FadeInUp>
 
-          {/* My products */}
           <FadeInUp delay={420} style={styles.section}>
             <View style={styles.padded}>
               <SectionTitle
@@ -1356,7 +1722,6 @@ export default function ProfileScreen({ navigation }) {
             {renderProductsContent()}
           </FadeInUp>
 
-          {/* Liked */}
           <FadeInUp delay={520} style={styles.section}>
             <View style={styles.padded}>
               <SectionTitle
@@ -1375,7 +1740,6 @@ export default function ProfileScreen({ navigation }) {
         </View>
       </Animated.ScrollView>
 
-      {/* ── Top bar (always above the sheet) ── */}
       <View
         pointerEvents="box-none"
         style={[styles.topBar, { height: TOP_BAR_H, paddingTop: insets.top + 8 }]}
@@ -1423,7 +1787,6 @@ export default function ProfileScreen({ navigation }) {
         </TouchableOpacity>
       </View>
 
-      {/* QR CODE MODAL */}
       <QrModal
         visible={qrModalVisible}
         onClose={() => setQrModalVisible(false)}
@@ -1441,14 +1804,14 @@ export default function ProfileScreen({ navigation }) {
         visible={modalVisible}
         animationType="slide"
         transparent
-        onRequestClose={() => setModalVisible(false)}
+        onRequestClose={closeEditProfile}
       >
         <View style={[styles.overlay, { backgroundColor: theme.modalOverlay }]}>
           <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
             <SheetHeader
               title={t("profile.personalInfo")}
               subtitle={t("profile.updateAccountInfo")}
-              onClose={() => setModalVisible(false)}
+              onClose={closeEditProfile}
               theme={theme}
             />
 
@@ -1464,6 +1827,8 @@ export default function ProfileScreen({ navigation }) {
                 onChangeText={setName}
                 placeholder={t("profile.namePlaceholder")}
                 autoCapitalize="words"
+                error={formErrors.name}
+                editable={!updateLoading}
               />
               <Field
                 theme={theme}
@@ -1474,6 +1839,8 @@ export default function ProfileScreen({ navigation }) {
                 placeholder={t("profile.emailPlaceholder")}
                 keyboardType="email-address"
                 autoCapitalize="none"
+                error={formErrors.email}
+                editable={!updateLoading}
               />
               <Field
                 theme={theme}
@@ -1483,6 +1850,8 @@ export default function ProfileScreen({ navigation }) {
                 onChangeText={setPhone}
                 placeholder={t("profile.phonePlaceholder")}
                 keyboardType="phone-pad"
+                error={formErrors.phone}
+                editable={!updateLoading}
               />
               <Field
                 theme={theme}
@@ -1491,11 +1860,13 @@ export default function ProfileScreen({ navigation }) {
                 value={city}
                 onChangeText={setCity}
                 placeholder={t("profile.cityPlaceholder")}
+                error={formErrors.city}
+                editable={!updateLoading}
               />
 
               <GradientButton
                 onPress={updateProfile}
-                disabled={updateLoading}
+                disabled={!canSave}
                 loading={updateLoading}
                 label={t("common.saveChanges")}
                 style={styles.saveButton}
@@ -1503,8 +1874,9 @@ export default function ProfileScreen({ navigation }) {
 
               <TouchableOpacity
                 style={styles.cancelButton}
-                onPress={() => setModalVisible(false)}
+                onPress={closeEditProfile}
                 activeOpacity={0.7}
+                disabled={updateLoading}
               >
                 <Text style={[styles.cancelText, { color: theme.bodyText }]}>
                   {t("common.cancel")}
@@ -1569,7 +1941,7 @@ export default function ProfileScreen({ navigation }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Styles                                                              */
+/* Styles (new entries appended at the end)                            */
 /* ------------------------------------------------------------------ */
 const styles = StyleSheet.create({
   container: { flex: 1 },
@@ -1590,7 +1962,6 @@ const styles = StyleSheet.create({
   },
   gradBtnText: { color: WHITE, fontSize: 15.5, fontWeight: "800" },
 
-  /* Fixed header */
   header: {
     position: "absolute",
     top: 0,
@@ -1617,7 +1988,6 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
 
-  /* Top bar */
   topBar: {
     position: "absolute",
     top: 0,
@@ -1655,7 +2025,6 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
 
-  /* Avatar */
   avatarWrap: {
     position: "absolute",
     top: 0,
@@ -1685,8 +2054,29 @@ const styles = StyleSheet.create({
     backgroundColor: ONLINE,
     borderWidth: 3,
   },
+  avatarCameraButton: {
+    position: "absolute",
+    bottom: 2,
+    right: 2,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#2563EB",
+    borderWidth: 3,
+    borderColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 5,
+  },
+  // Dim + spinner overlay shown on top of the avatar while uploading
+  avatarUploadOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: AVATAR / 2,
+    backgroundColor: "rgba(10,46,158,0.45)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
 
-  /* Sheet body */
   sheetBody: { paddingBottom: 40 },
   identity: { alignItems: "center", paddingHorizontal: PAGE_PADDING },
   cardName: { fontSize: 25, fontWeight: "900", letterSpacing: -0.7 },
@@ -1735,7 +2125,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
 
-  /* Stats */
   statsCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -1749,7 +2138,6 @@ const styles = StyleSheet.create({
   statLabel: { fontSize: 12.5, fontWeight: "600", marginTop: 3 },
   statDivider: { width: 1, height: 36 },
 
-  /* Sections */
   section: { marginTop: 28 },
   sectionHeader: {
     flexDirection: "row",
@@ -1770,7 +2158,6 @@ const styles = StyleSheet.create({
   },
   countText: { fontSize: 13, fontWeight: "800" },
 
-  /* Settings card */
   settingRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1789,7 +2176,6 @@ const styles = StyleSheet.create({
   valueChip: { borderRadius: 12, paddingHorizontal: 10, paddingVertical: 5 },
   valueChipText: { fontSize: 12, fontWeight: "800" },
 
-  /* Tiles */
   tileRow: { paddingHorizontal: PAGE_PADDING, paddingBottom: 4 },
   tile: { borderRadius: 26, overflow: "hidden" },
   tileTopStart: { position: "absolute", top: 10, start: 10 },
@@ -1827,7 +2213,6 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 
-  /* Skeleton */
   skeletonRow: {
     flexDirection: "row",
     gap: 12,
@@ -1843,7 +2228,6 @@ const styles = StyleSheet.create({
   },
   skelBar: { height: 10, borderRadius: 5 },
 
-  /* Empty */
   empty: { alignItems: "center", paddingVertical: 26, paddingHorizontal: 24 },
   emptyCard: {
     borderRadius: 24,
@@ -1871,7 +2255,6 @@ const styles = StyleSheet.create({
   },
   emptyCta: { marginTop: 16, alignSelf: "stretch" },
 
-  /* Modal sheets */
   overlay: { flex: 1, justifyContent: "flex-end" },
   sheet: {
     borderTopLeftRadius: 32,
@@ -1904,7 +2287,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
 
-  /* QR modal */
   qrOverlay: {
     flex: 1,
     alignItems: "center",
@@ -1987,7 +2369,6 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
 
-  /* Fields */
   field: { marginTop: 14 },
   fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 7 },
   fieldBox: {
@@ -2000,6 +2381,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   fieldInput: { flex: 1, fontSize: 15, fontWeight: "600", height: "100%" },
+  // Inline error text under the field box
+  fieldError: {
+    marginTop: 6,
+    marginStart: 4,
+    color: RED,
+    fontSize: 12,
+    fontWeight: "600",
+  },
 
   saveButton: { marginTop: 26 },
   cancelButton: {
@@ -2010,7 +2399,6 @@ const styles = StyleSheet.create({
   },
   cancelText: { fontSize: 15, fontWeight: "700" },
 
-  /* Language */
   languageRow: {
     flexDirection: "row",
     alignItems: "center",

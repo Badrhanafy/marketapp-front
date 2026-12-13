@@ -19,6 +19,8 @@ import {
   Animated,
   Easing,
   KeyboardAvoidingView,
+  Keyboard,
+  BackHandler,
   Platform,
   Switch,
   Modal,
@@ -39,7 +41,6 @@ import {
   ChevronLeft,
   ChevronRight,
   MapPin,
-  Navigation,
   LocateFixed,
   Plus,
   Minus,
@@ -73,7 +74,8 @@ import {
 import api from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { media_URL } from "../../constants/config";
-import { useTabBarScroll } from "../../navigation/tabBarScroll";
+// NOTE: useTabBarScroll was intentionally removed. It hid the bottom tab bar
+// while scrolling, which made the sticky bar disappear on this screen.
 
 /* ──────────────────────────────────────────────────────────────
    Theme — same blue system as the HomeScreen
@@ -82,7 +84,6 @@ const PRIMARY = "#2563EB";
 const PRIMARY_DARK = "#1D4ED8";
 const PRIMARY_DEEP = "#0A2E9E";
 const SKY = "#38A3FF";
-const SKY_SOFT = "#7DD3FC";
 const BLUE_SOFT = "#EFF6FF";
 const BLUE_TINT = "#DBEAFE";
 
@@ -111,6 +112,11 @@ const PAGE_PADDING = 20;
 const MAX_MEDIA = 8;
 const IMG_RADIUS = 26;
 const HERO_RADIUS = 34;
+
+// Scroll behaviour
+const TITLE_FADE_RANGE = 72; // px of scroll over which the hero title softens
+const FOOTER_PAD_BOTTOM = 14; // sticky footer bottom padding
+const END_THRESHOLD = 6; // px from the bottom that counts as "at the end"
 
 const DEFAULT_POSITION = { latitude: 31.7917, longitude: -7.0926 };
 const DEFAULT_ZOOM = 6;
@@ -347,6 +353,7 @@ const GradientButton = memo(function GradientButton({
 
 /* ──────────────────────────────────────────────────────────────
    Stepper header — gradient hero with connected step nodes
+   (lives OUTSIDE the ScrollView, so it is always sticky)
    ────────────────────────────────────────────────────────────── */
 const Connector = memo(function Connector({ filled }) {
   const a = useRef(new Animated.Value(filled ? 1 : 0)).current;
@@ -567,7 +574,9 @@ const PhotosStep = memo(function PhotosStep({
 
       <ScrollView
         horizontal
+        nestedScrollEnabled
         showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.thumbRow}
       >
         {media.slice(1).map((item, i) => {
@@ -698,6 +707,7 @@ const DetailsStep = memo(function DetailsStep({
           onChangeText={setName}
           maxLength={80}
           error={errors.name}
+          returnKeyType="next"
           placeholder={t("createProduct.productNamePlaceholder", {
             defaultValue: "e.g. iPhone 13, 128GB, barely used",
           })}
@@ -860,10 +870,18 @@ const MapPickerModal = memo(function MapPickerModal({
   t,
 }) {
   const webRef = useRef(null);
+  const aliveRef = useRef(true);
   const [ready, setReady] = useState(false);
   const [draft, setDraft] = useState(null);
   const [address, setAddress] = useState("");
   const [locating, setLocating] = useState(false);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   // Build once per opening so tapping doesn't reload the map
   const html = useMemo(
@@ -890,7 +908,13 @@ const MapPickerModal = memo(function MapPickerModal({
         setDraft({ latitude: lat, longitude: lng });
         setAddress("");
         const r = await reverseGeocode(lat, lng);
-        setAddress(r.address);
+        // ignore stale responses if the pin moved or the modal closed meanwhile
+        if (aliveRef.current) {
+          setDraft((d) => {
+            if (d && d.latitude === lat && d.longitude === lng) setAddress(r.address);
+            return d;
+          });
+        }
       }
     } catch (_) {}
   }, []);
@@ -910,7 +934,7 @@ const MapPickerModal = memo(function MapPickerModal({
         })
       );
     } finally {
-      setLocating(false);
+      if (aliveRef.current) setLocating(false);
     }
   };
 
@@ -1277,7 +1301,6 @@ export default function CreateProductScreen({ navigation }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
-  const onTabBarScroll = useTabBarScroll();
   const currency = t("common.currency");
 
   /* ── Form state ── */
@@ -1304,6 +1327,15 @@ export default function CreateProductScreen({ navigation }) {
   const [publishing, setPublishing] = useState(false);
   const [stage, setStage] = useState("");
   const [success, setSuccess] = useState(false);
+  const [footerRaised, setFooterRaised] = useState(false);
+
+  /* ── Refs ── */
+  const aliveRef = useRef(true);
+  const transitioningRef = useRef(false); // blocks double-taps mid transition
+  const publishingRef = useRef(false); // blocks double publish
+  const metricsRef = useRef({ viewH: 0, contentH: 0, y: 0 });
+  const raisedRef = useRef(false);
+  const scrollRef = useRef(null);
 
   /* ── Animations ── */
   const contentX = useRef(new Animated.Value(0)).current;
@@ -1311,10 +1343,84 @@ export default function CreateProductScreen({ navigation }) {
   const titleO = useRef(new Animated.Value(1)).current;
   const shake = useRef(new Animated.Value(0)).current;
   const successScale = useRef(new Animated.Value(0)).current;
-  const scrollRef = useRef(null);
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const footerLineO = useRef(new Animated.Value(0)).current;
+
+  // Hero title softens as the page scrolls (native driven, no layout work)
+  const titleStyle = useMemo(
+    () => ({
+      opacity: Animated.multiply(
+        titleO,
+        scrollY.interpolate({
+          inputRange: [0, TITLE_FADE_RANGE],
+          outputRange: [1, 0.3],
+          extrapolate: "clamp",
+        })
+      ),
+      transform: [
+        {
+          translateY: scrollY.interpolate({
+            inputRange: [0, TITLE_FADE_RANGE],
+            outputRange: [0, -6],
+            extrapolate: "clamp",
+          }),
+        },
+      ],
+    }),
+    [titleO, scrollY]
+  );
 
   const hasLocation = latitude !== null && longitude !== null;
   const selectedCategory = categories.find((c) => c.id === categoryId);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  /* ── Sticky footer: raised line shows only while more content is below ── */
+  const syncFooter = useCallback(() => {
+    const { viewH, contentH, y } = metricsRef.current;
+    const hasMore = viewH > 0 && contentH - (y + viewH) > END_THRESHOLD;
+    if (hasMore === raisedRef.current) return;
+    raisedRef.current = hasMore;
+    setFooterRaised(hasMore);
+    Animated.timing(footerLineO, {
+      toValue: hasMore ? 1 : 0,
+      duration: 160,
+      useNativeDriver: true,
+    }).start();
+  }, [footerLineO]);
+
+  const onScroll = useMemo(
+    () =>
+      Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+        useNativeDriver: true,
+        listener: (e) => {
+          metricsRef.current.y = e.nativeEvent.contentOffset.y;
+          syncFooter();
+        },
+      }),
+    [scrollY, syncFooter]
+  );
+
+  const onScrollLayout = useCallback(
+    (e) => {
+      metricsRef.current.viewH = e.nativeEvent.layout.height;
+      syncFooter();
+    },
+    [syncFooter]
+  );
+
+  const onContentSizeChange = useCallback(
+    (_w, h) => {
+      metricsRef.current.contentH = h;
+      syncFooter();
+    },
+    [syncFooter]
+  );
 
   /* ── Categories ── */
   useEffect(() => {
@@ -1338,6 +1444,7 @@ export default function CreateProductScreen({ navigation }) {
   const clearErr = useCallback(
     (...keys) =>
       setErrors((e) => {
+        if (!keys.some((k) => k in e)) return e;
         const n = { ...e };
         keys.forEach((k) => delete n[k]);
         return n;
@@ -1354,27 +1461,37 @@ export default function CreateProductScreen({ navigation }) {
     ).start();
   }, [shake]);
 
+  const scrollToTop = useCallback((animated = true) => {
+    scrollRef.current?.scrollTo?.({ y: 0, animated });
+  }, []);
+
   /* ── Step transition ── */
   const goToStep = useCallback(
     (next) => {
       if (next === step || next < 0 || next > LAST) return;
+      if (transitioningRef.current) return;
+      transitioningRef.current = true;
+      Keyboard.dismiss();
       const dir = next > step ? 1 : -1;
       Animated.parallel([
         Animated.timing(contentO, { toValue: 0, duration: 130, useNativeDriver: true }),
         Animated.timing(contentX, { toValue: -dir * 28, duration: 130, useNativeDriver: true }),
         Animated.timing(titleO, { toValue: 0, duration: 110, useNativeDriver: true }),
       ]).start(() => {
+        if (!aliveRef.current) return;
         setStep(next);
-        scrollRef.current?.scrollTo?.({ y: 0, animated: false });
+        scrollToTop(false);
         contentX.setValue(dir * 28);
         Animated.parallel([
           Animated.timing(contentO, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
           Animated.spring(contentX, { toValue: 0, tension: 70, friction: 11, useNativeDriver: true }),
           Animated.timing(titleO, { toValue: 1, duration: 260, useNativeDriver: true }),
-        ]).start();
+        ]).start(() => {
+          transitioningRef.current = false;
+        });
       });
     },
-    [step, contentO, contentX, titleO]
+    [step, contentO, contentX, titleO, scrollToTop]
   );
 
   /* ── Validation ── */
@@ -1399,21 +1516,39 @@ export default function CreateProductScreen({ navigation }) {
       }
       setErrors(e);
       if (Object.keys(e).length) {
+        Keyboard.dismiss();
         runShake();
+        // bring the first error back into view
+        scrollToTop(true);
         return false;
       }
       return true;
     },
-    [media.length, categoryId, name, price, oldPrice, condition, hasLocation, city, t, runShake]
+    [media.length, categoryId, name, price, oldPrice, condition, hasLocation, city, t, runShake, scrollToTop]
   );
 
-  const handleNext = () => {
+  const handleNext = useCallback(() => {
     if (validate(step)) goToStep(step + 1);
-  };
-  const handleBack = () => {
+  }, [validate, step, goToStep]);
+
+  const handleBack = useCallback(() => {
     if (step > 0) goToStep(step - 1);
     else navigation.goBack();
-  };
+  }, [step, goToStep, navigation]);
+
+  /* ── Android hardware back follows the stepper ── */
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (mapOpen || success) return false; // modal / success handle themselves
+      if (publishing) return true; // don't leave mid-publish
+      if (step > 0) {
+        goToStep(step - 1);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [mapOpen, success, publishing, step, goToStep]);
 
   /* ── Media ── */
   const pickMedia = useCallback(async () => {
@@ -1460,14 +1595,17 @@ export default function CreateProductScreen({ navigation }) {
     setLongitude(lng);
     setLocationError("");
     setErrors((e) => {
+      if (!("location" in e)) return e;
       const n = { ...e };
       delete n.location;
       return n;
     });
     const r = await reverseGeocode(lat, lng);
+    if (!aliveRef.current) return;
     if (r.city) {
       setCity(r.city);
       setErrors((e) => {
+        if (!("city" in e)) return e;
         const n = { ...e };
         delete n.city;
         return n;
@@ -1483,6 +1621,7 @@ export default function CreateProductScreen({ navigation }) {
       const c = await getGps();
       await applyLocation(c.latitude, c.longitude);
     } catch (e) {
+      if (!aliveRef.current) return;
       setLocationError(
         e?.message === "denied"
           ? t("createProduct.gpsDenied", { defaultValue: "Location permission denied. Pick the spot on the map instead." })
@@ -1491,7 +1630,7 @@ export default function CreateProductScreen({ navigation }) {
           : t("createProduct.gpsFailed", { defaultValue: "Couldn't get your location. Pick the spot on the map instead." })
       );
     } finally {
-      setGettingLocation(false);
+      if (aliveRef.current) setGettingLocation(false);
     }
   }, [applyLocation, t]);
 
@@ -1501,6 +1640,56 @@ export default function CreateProductScreen({ navigation }) {
       await applyLocation(pin.latitude, pin.longitude);
     },
     [applyLocation]
+  );
+
+  const openMap = useCallback(() => {
+    Keyboard.dismiss();
+    setMapOpen(true);
+  }, []);
+  const closeMap = useCallback(() => setMapOpen(false), []);
+
+  /* ── Stable field setters (keep memoised steps from re-rendering) ── */
+  const onSetCategory = useCallback(
+    (id) => {
+      setCategoryId(id);
+      clearErr("category");
+    },
+    [clearErr]
+  );
+  const onSetName = useCallback(
+    (v) => {
+      setName(v);
+      clearErr("name");
+    },
+    [clearErr]
+  );
+  const onSetPrice = useCallback(
+    (v) => {
+      setPrice(v);
+      clearErr("price", "oldPrice");
+    },
+    [clearErr]
+  );
+  const onSetOldPrice = useCallback(
+    (v) => {
+      setOldPrice(v);
+      clearErr("oldPrice");
+    },
+    [clearErr]
+  );
+  const onSetCondition = useCallback(
+    (v) => {
+      setCondition(v);
+      clearErr("condition");
+    },
+    [clearErr]
+  );
+  const onSetCity = useCallback(
+    (v) => {
+      setCity(v);
+      clearErr("city");
+    },
+    [clearErr]
   );
 
   /* ── Listing strength ── */
@@ -1551,7 +1740,10 @@ export default function CreateProductScreen({ navigation }) {
 
   /* ── Publish ── */
   const handlePublish = async () => {
+    if (publishingRef.current) return;
+    publishingRef.current = true;
     try {
+      Keyboard.dismiss();
       setPublishing(true);
       setStage(t("createProduct.stageCreating", { defaultValue: "Creating listing…" }));
 
@@ -1586,6 +1778,7 @@ export default function CreateProductScreen({ navigation }) {
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" },
       });
 
+      if (!aliveRef.current) return;
       setSuccess(true);
       Animated.spring(successScale, {
         toValue: 1,
@@ -1602,8 +1795,11 @@ export default function CreateProductScreen({ navigation }) {
           error.response?.data?.message || error.message || t("common.somethingWentWrong")
         );
     } finally {
-      setPublishing(false);
-      setStage("");
+      publishingRef.current = false;
+      if (aliveRef.current) {
+        setPublishing(false);
+        setStage("");
+      }
     }
   };
 
@@ -1625,6 +1821,12 @@ export default function CreateProductScreen({ navigation }) {
     setErrors({});
     setStep(0);
     setSuccess(false);
+    transitioningRef.current = false;
+    metricsRef.current = { viewH: 0, contentH: 0, y: 0 };
+    raisedRef.current = false;
+    setFooterRaised(false);
+    footerLineO.setValue(0);
+    scrollY.setValue(0);
     successScale.setValue(0);
     contentX.setValue(0);
     contentO.setValue(1);
@@ -1697,15 +1899,9 @@ export default function CreateProductScreen({ navigation }) {
             categories={categories}
             loadingCategories={loadingCategories}
             categoryId={categoryId}
-            setCategoryId={(id) => {
-              setCategoryId(id);
-              clearErr("category");
-            }}
+            setCategoryId={onSetCategory}
             name={name}
-            setName={(v) => {
-              setName(v);
-              clearErr("name");
-            }}
+            setName={onSetName}
             description={description}
             setDescription={setDescription}
             errors={errors}
@@ -1717,22 +1913,13 @@ export default function CreateProductScreen({ navigation }) {
         return (
           <PriceStep
             price={price}
-            setPrice={(v) => {
-              setPrice(v);
-              clearErr("price", "oldPrice");
-            }}
+            setPrice={onSetPrice}
             oldPrice={oldPrice}
-            setOldPrice={(v) => {
-              setOldPrice(v);
-              clearErr("oldPrice");
-            }}
+            setOldPrice={onSetOldPrice}
             negotiable={negotiable}
             setNegotiable={setNegotiable}
             condition={condition}
-            setCondition={(v) => {
-              setCondition(v);
-              clearErr("condition");
-            }}
+            setCondition={onSetCondition}
             errors={errors}
             currency={currency}
             t={t}
@@ -1746,13 +1933,10 @@ export default function CreateProductScreen({ navigation }) {
             longitude={longitude}
             address={locationAddress}
             city={city}
-            setCity={(v) => {
-              setCity(v);
-              clearErr("city");
-            }}
+            setCity={onSetCity}
             gettingLocation={gettingLocation}
             onGps={useGps}
-            onOpenMap={() => setMapOpen(true)}
+            onOpenMap={openMap}
             errors={errors}
             locationError={locationError}
             t={t}
@@ -1788,31 +1972,41 @@ export default function CreateProductScreen({ navigation }) {
     >
       <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
 
+      {/* Sticky header (outside the scroll view) */}
       <StepperHeader
         step={step}
         insets={insets}
         onClose={handleBack}
         onJump={goToStep}
-        titleStyle={{ opacity: titleO }}
+        titleStyle={titleStyle}
         t={t}
       />
 
-      <ScrollView
+      <Animated.ScrollView
         ref={scrollRef}
         style={styles.flex}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        automaticallyAdjustKeyboardInsets
+        nestedScrollEnabled
         showsVerticalScrollIndicator={false}
-        onScroll={onTabBarScroll}
         scrollEventThrottle={16}
+        onScroll={onScroll}
+        onLayout={onScrollLayout}
+        onContentSizeChange={onContentSizeChange}
       >
         <Animated.View style={{ opacity: contentO, transform: [{ translateX: contentX }] }}>
           {renderStep()}
         </Animated.View>
-      </ScrollView>
+      </Animated.ScrollView>
 
-      {/* Footer */}
+      {/* Sticky footer — a sibling of the ScrollView, never scrolled or hidden */}
       <View style={styles.footer}>
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.footerLine, { opacity: footerLineO }]}
+        />
         {step > 0 ? (
           <TouchableOpacity
             activeOpacity={0.8}
@@ -1852,7 +2046,7 @@ export default function CreateProductScreen({ navigation }) {
       <MapPickerModal
         visible={mapOpen}
         initial={hasLocation ? { latitude, longitude } : null}
-        onClose={() => setMapOpen(false)}
+        onClose={closeMap}
         onConfirm={confirmMapPin}
         insets={insets}
         t={t}
@@ -1886,6 +2080,7 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: HERO_RADIUS,
     borderBottomRightRadius: HERO_RADIUS,
     overflow: "hidden",
+    zIndex: 2,
   },
   orbA: {
     position: "absolute",
@@ -2043,15 +2238,24 @@ const styles = StyleSheet.create({
   },
   outlineBtnText: { color: PRIMARY_DARK, fontSize: 14.5, fontWeight: "800" },
 
-  /* Footer */
+  /* Footer (sticky) */
   footer: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
     paddingHorizontal: PAGE_PADDING,
     paddingTop: 12,
-    paddingBottom: 14,
+    paddingBottom: FOOTER_PAD_BOTTOM,
     backgroundColor: PAGE_BG,
+    zIndex: 3,
+  },
+  footerLine: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    height: StyleSheet.hairlineWidth * 2,
+    backgroundColor: "rgba(11, 27, 58, 0.12)",
   },
   backLink: { flexDirection: "row", alignItems: "center", height: 56, paddingEnd: 6 },
   backLinkText: { fontSize: 14.5, fontWeight: "800", color: MUTED },

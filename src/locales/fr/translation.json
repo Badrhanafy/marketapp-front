@@ -610,5 +610,9 @@
         "disagree": "Si vous n'acceptez pas cette Politique de confidentialité, veuillez cesser d'utiliser l'application."
       }
     }
+  },
+  "herosection":{
+    "title":"Bienvenue dans la surface ! ",
+    "subtitle":"parcourez, connectez-vous et achetez facilement."
   }
 }
