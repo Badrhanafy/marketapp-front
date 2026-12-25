@@ -21,6 +21,7 @@ import {
   Share,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -68,6 +69,11 @@ import headerBg from "../../../assets/images/headerbg.jpg";
 const PUBLIC_PROFILE_URL = "http://192.168.8.28:8000";
 
 /* ──────────────────────────────────────────────────────────────
+   Font
+   ────────────────────────────────────────────────────────────── */
+const font = "gbold";
+
+/* ──────────────────────────────────────────────────────────────
    Palette (unchanged)
    ────────────────────────────────────────────────────────────── */
 const PRIMARY = "#2563EB";
@@ -105,6 +111,10 @@ const AVATAR_OUTER = AVATAR + AVATAR_RING * 2;
 const AVATAR_ZONE = AVATAR_OUTER + 10;
 const TOP_BAR_CONTENT = 42;
 
+/* ── Settings-row layout constants ── */
+const ROW_ICON_COL = 30; // fixed icon column so every text block lines up
+const ROW_GAP = 18; // gap between icon column and text block
+
 /* ── Avatar upload limits ── */
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -139,10 +149,6 @@ const getFirstImage = (product) => {
   return buildMediaUrl(firstImage);
 };
 
-/**
- * Best-effort MIME detection from the picked asset.
- * Prefers `asset.mimeType` → file extension → safe default.
- */
 const MIME_BY_EXT = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -187,7 +193,7 @@ const devLog = (...args) => {
 };
 
 /* ------------------------------------------------------------------ */
-/* Small presentational pieces (unchanged)                             */
+/* Small presentational pieces                                         */
 /* ------------------------------------------------------------------ */
 function GradientButton({
   onPress,
@@ -296,24 +302,97 @@ function Field({ label, icon: Icon, theme, error, ...inputProps }) {
   );
 }
 
-function SettingRow({ icon: Icon, title, subtitle, value, onPress, theme, last }) {
+/* Centered, small group heading ("Personal info", "Settings") */
+function GroupLabel({ title, theme, first }) {
+  return (
+    <Text
+      style={[
+        styles.groupLabel,
+        { color: theme.bodyText },
+        first && styles.groupLabelFirst,
+      ]}
+    >
+      {title}
+    </Text>
+  );
+}
+
+/* Hairline divider between groups of rows */
+function RowDivider({ theme }) {
+  return <View style={[styles.rowDivider, { backgroundColor: theme.lightLine }]} />;
+}
+
+/*
+  InfoRow — "label on top, value below" row with a chevron.
+  [icon]  Your name                        >
+          Babatunde Yusuf
+*/
+function InfoRow({ icon: Icon, label, value, placeholder, onPress, theme }) {
+  const hasValue = Boolean(value);
   return (
     <TouchableOpacity
       activeOpacity={0.6}
       onPress={onPress}
-      style={[
-        styles.settingRow,
-        !last && {
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          borderBottomColor: theme.lightLine,
-        },
-      ]}
+      style={styles.row}
     >
-      <View style={styles.settingIcon}>
-        <Icon size={19} color={theme.blueText} strokeWidth={2.4} />
+      <View style={styles.rowIcon}>
+        <Icon size={26} color={theme.titleText} strokeWidth={1.6} />
       </View>
-      <View style={styles.settingText}>
-        <Text style={[styles.settingTitle, { color: theme.titleText }]}>
+      <View style={styles.rowText}>
+        <Text
+          style={[styles.infoLabel, { color: theme.mutedText }]}
+          numberOfLines={1}
+        >
+          {label}
+        </Text>
+        <Text
+          style={[
+            styles.infoValue,
+            { color: hasValue ? theme.titleText : theme.mutedText },
+          ]}
+          numberOfLines={1}
+        >
+          {hasValue ? value : placeholder}
+        </Text>
+      </View>
+      <ChevronRight
+        size={18}
+        color={theme.titleText}
+        strokeWidth={2.4}
+        style={styles.rtlFlip}
+      />
+    </TouchableOpacity>
+  );
+}
+
+/*
+  SettingRow — "title on top, small bold subtitle below" row.
+  Trailing element is a chevron by default, or a Switch when
+  `onSwitchChange` is supplied.
+  [icon]  Allow Face ID                 (o )
+          Use Face ID to enter the app
+*/
+function SettingRow({
+  icon: Icon,
+  title,
+  subtitle,
+  onPress,
+  theme,
+  switchValue,
+  onSwitchChange,
+}) {
+  const isSwitch = typeof onSwitchChange === "function";
+
+  const content = (
+    <>
+      <View style={styles.rowIcon}>
+        <Icon size={26} color={theme.titleText} strokeWidth={1.6} />
+      </View>
+      <View style={styles.rowText}>
+        <Text
+          style={[styles.settingTitle, { color: theme.titleText }]}
+          numberOfLines={1}
+        >
           {title}
         </Text>
         {subtitle ? (
@@ -325,19 +404,32 @@ function SettingRow({ icon: Icon, title, subtitle, value, onPress, theme, last }
           </Text>
         ) : null}
       </View>
-      {value ? (
-        <View style={[styles.valueChip, { backgroundColor: theme.blueSoft }]}>
-          <Text style={[styles.valueChipText, { color: theme.blueText }]}>
-            {value}
-          </Text>
-        </View>
-      ) : null}
-      <ChevronRight
-        size={18}
-        color={theme.mutedText}
-        strokeWidth={2.4}
-        style={styles.rtlFlip}
-      />
+      {isSwitch ? (
+        <Switch
+          value={!!switchValue}
+          onValueChange={onSwitchChange}
+          trackColor={{ false: theme.switchOff, true: theme.primary }}
+          thumbColor={WHITE}
+          ios_backgroundColor={theme.switchOff}
+        />
+      ) : (
+        <ChevronRight
+          size={18}
+          color={theme.titleText}
+          strokeWidth={2.4}
+          style={styles.rtlFlip}
+        />
+      )}
+    </>
+  );
+
+  if (isSwitch) {
+    return <View style={styles.row}>{content}</View>;
+  }
+
+  return (
+    <TouchableOpacity activeOpacity={0.6} onPress={onPress} style={styles.row}>
+      {content}
     </TouchableOpacity>
   );
 }
@@ -553,7 +645,9 @@ function AvatarCircle({ uri, initial, size, fontSize }) {
       end={{ x: 1, y: 1 }}
       style={[common, styles.center]}
     >
-      <Text style={[styles.avatarText, { fontSize }]}>{initial}</Text>
+      <Text style={[styles.avatarText, { fontSize, fontFamily: font }]}>
+        {initial}
+      </Text>
     </LinearGradient>
   );
 }
@@ -809,6 +903,8 @@ export default function ProfileScreen({ navigation }) {
       shadow: isDark ? "#000000" : PRIMARY_DARK,
       lightLine: isDark ? "rgba(255,255,255,0.08)" : "rgba(11,27,58,0.07)",
 
+      switchOff: isDark ? "rgba(255,255,255,0.22)" : "#6B7280",
+
       barBg: isDark ? "#06164F" : PRIMARY_DEEP,
 
       fieldBg: isDark ? colors.surfaceSecondary : PAGE_BG,
@@ -829,9 +925,8 @@ export default function ProfileScreen({ navigation }) {
   const [formErrors, setFormErrors] = useState({});
 
   const [avatarLoading, setAvatarLoading] = useState(false);
-  // Optimistic avatar preview used while upload is in-flight and right after
   const [avatarPreview, setAvatarPreview] = useState(null);
-  const [avatarVersion, setAvatarVersion] = useState(0); // cache-busting
+  const [avatarVersion, setAvatarVersion] = useState(0);
 
   const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(false);
@@ -844,7 +939,6 @@ export default function ProfileScreen({ navigation }) {
 
   const [qrModalVisible, setQrModalVisible] = useState(false);
 
-  // Guards in-flight avatar uploads against double taps
   const avatarUploadingRef = useRef(false);
   const avatarAbortRef = useRef(null);
 
@@ -858,8 +952,6 @@ export default function ProfileScreen({ navigation }) {
     }
   }, [user]);
 
-  /* Reset form state every time the edit sheet is opened.
-     Prevents stale edits from a previous cancelled session. */
   useEffect(() => {
     if (modalVisible && user) {
       setName(user.name || "");
@@ -876,7 +968,6 @@ export default function ProfileScreen({ navigation }) {
     return () => i18n.off("languageChanged", handler);
   }, []);
 
-  /* Cancel any in-flight avatar upload on unmount */
   useEffect(() => {
     return () => {
       if (avatarAbortRef.current) {
@@ -927,27 +1018,16 @@ export default function ProfileScreen({ navigation }) {
     fetchLikedProducts();
   }, [fetchMyProducts, fetchLikedProducts]);
 
-  /* ---- Avatar upload (restructured) ---- */
-
-  /**
-   * Uploads a picked asset to /UpdateProfile as multipart.
-   * - Aborts any previous in-flight upload
-   * - Shows optimistic preview while uploading
-   * - Rolls back preview on failure
-   * - Bumps `avatarVersion` to bust image cache
-   */
+  /* ---- Avatar upload ---- */
   const uploadAvatar = useCallback(
     async (asset) => {
-      // Guard: prevent concurrent uploads
       if (avatarUploadingRef.current) return;
       avatarUploadingRef.current = true;
       setAvatarLoading(true);
 
-      // Optimistic preview
       const previousPreview = avatarPreview;
       setAvatarPreview(asset.uri);
 
-      // Build multipart body
       const mime = resolveAssetMime(asset);
       const fileName = resolveAssetName(asset, mime);
 
@@ -959,7 +1039,6 @@ export default function ProfileScreen({ navigation }) {
         type: mime,
       });
 
-      // Prepare abort
       const controller = new AbortController();
       avatarAbortRef.current = controller;
 
@@ -970,7 +1049,7 @@ export default function ProfileScreen({ navigation }) {
             "Content-Type": "multipart/form-data",
           },
           signal: controller.signal,
-          transformRequest: (d) => d, // let RN set boundary
+          transformRequest: (d) => d,
         });
 
         const updatedUser = response.data?.user;
@@ -978,11 +1057,9 @@ export default function ProfileScreen({ navigation }) {
           updateUser(updatedUser);
         }
 
-        // Cache-bust so the new avatar is fetched even if the URL is identical
         setAvatarVersion((v) => v + 1);
         devLog("AVATAR UPLOAD SUCCESS");
       } catch (error) {
-        // Abort is a normal cancellation — don't alert
         if (error?.name === "AbortError" || error?.code === "ERR_CANCELED") {
           devLog("AVATAR UPLOAD ABORTED");
           setAvatarPreview(previousPreview);
@@ -994,7 +1071,6 @@ export default function ProfileScreen({ navigation }) {
           error.response?.data || error.message
         );
 
-        // Roll back optimistic preview
         setAvatarPreview(previousPreview);
 
         const serverErrors = error.response?.data?.errors;
@@ -1019,11 +1095,6 @@ export default function ProfileScreen({ navigation }) {
     [avatarPreview, t, updateUser]
   );
 
-  /**
-   * Opens the image picker, validates the picked asset,
-   * then triggers upload. All guards live here so uploadAvatar
-   * stays a pure "I have an asset, upload it" function.
-   */
   const pickAvatar = useCallback(async () => {
     if (avatarLoading) return;
 
@@ -1051,7 +1122,6 @@ export default function ProfileScreen({ navigation }) {
 
       const asset = result.assets[0];
 
-      // Validate size before burning bandwidth
       const size = asset.fileSize ?? asset.size ?? 0;
       if (size && size > MAX_AVATAR_BYTES) {
         Alert.alert(
@@ -1069,12 +1139,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }, [avatarLoading, t, uploadAvatar]);
 
-  /* ---- Edit profile (restructured with validation + dirty tracking) ---- */
-
-  /**
-   * Computes validation errors for the current form values.
-   * Returns an empty object when the form is valid.
-   */
+  /* ---- Edit profile ---- */
   const validateForm = useCallback(() => {
     const errs = {};
     const trimmedName = name.trim();
@@ -1105,7 +1170,6 @@ export default function ProfileScreen({ navigation }) {
     return errs;
   }, [name, email, phone, t]);
 
-  /** True when the form differs from the current user and is valid. */
   const isFormDirty = useMemo(() => {
     if (!user) return false;
     return (
@@ -1119,7 +1183,6 @@ export default function ProfileScreen({ navigation }) {
   const canSave = isFormDirty && !updateLoading;
 
   const openEditProfile = useCallback(() => {
-    // The reset effect above handles the actual value sync
     setModalVisible(true);
   }, []);
 
@@ -1177,7 +1240,6 @@ export default function ProfileScreen({ navigation }) {
 
       const serverErrors = error.response?.data?.errors;
       if (serverErrors) {
-        // Map Laravel-style field errors back onto the form
         const mapped = {};
         Object.keys(serverErrors).forEach((field) => {
           if (["name", "email", "phone", "city"].includes(field)) {
@@ -1267,8 +1329,6 @@ export default function ProfileScreen({ navigation }) {
 
   const initial = user?.name ? user.name.charAt(0).toUpperCase() : "U";
 
-  // Final avatar URI: optimistic preview wins while uploading,
-  // otherwise fall back to the server-provided avatar.
   const avatarUri = useMemo(() => {
     if (avatarPreview) return avatarPreview;
 
@@ -1280,7 +1340,6 @@ export default function ProfileScreen({ navigation }) {
 
     if (!remote) return null;
 
-    // Cache-bust after upload so Image refetches even if URL is identical
     if (avatarVersion === 0) return remote;
     const sep = remote.includes("?") ? "&" : "?";
     return `${remote}${sep}v=${avatarVersion}`;
@@ -1391,7 +1450,7 @@ export default function ProfileScreen({ navigation }) {
             text: t("profile.noProductsSub"),
             action: (
               <GradientButton
-              onPress={()=>{navigation.navigate("Create")}}
+                onPress={() => { navigation.navigate("Create"); }}
                 icon={Plus}
                 label={t("profile.addProduct")}
                 height={46}
@@ -1424,6 +1483,8 @@ export default function ProfileScreen({ navigation }) {
 
     return renderTileRow(likedProducts, renderLikedProduct, "liked");
   };
+
+  const notSet = t("profile.notSet", { defaultValue: "Not set" });
 
   /* ---------------------------------------------------------------- */
   /* Render                                                            */
@@ -1552,7 +1613,6 @@ export default function ProfileScreen({ navigation }) {
                   fontSize={38}
                 />
 
-                {/* Overlay spinner while uploading */}
                 {avatarLoading ? (
                   <View style={styles.avatarUploadOverlay}>
                     <ActivityIndicator size="small" color={WHITE} />
@@ -1657,57 +1717,55 @@ export default function ProfileScreen({ navigation }) {
             </View>
           </FadeInUp>
 
-          <FadeInUp delay={320} style={[styles.section, styles.padded]}>
-            <SectionTitle title={t("profile.account")} theme={theme} />
+          {/* ───────── ACCOUNT: Personal info + Settings ───────── */}
+          <FadeInUp delay={320} style={[styles.accountSection, styles.padded]}>
+            
 
-            <View>
-              <SettingRow
-                icon={Settings2}
-                title={t("profile.personalInfo")}
-                subtitle={t("profile.personalInfoSub")}
-                onPress={openEditProfile}
-                theme={theme}
-              />
-              <SettingRow
-                icon={Globe}
-                title={t("profile.language")}
-                subtitle={t("profile.languageSub")}
-                value={currentLanguageLabel}
-                onPress={() => setLanguageModalVisible(true)}
-                theme={theme}
-              />
-              <SettingRow
-                icon={MessageCircleCheck}
-                title={t("profile.messages", { defaultValue: "Messages" })}
-                subtitle={t("profile.messagesSub", {
-                  defaultValue: "Chat with buyers and sellers",
-                })}
-                onPress={() => navigation.navigate("ChatList")}
-                theme={theme}
-              />
-              <SettingRow
-                icon={UserIcon}
-                title={t("profile.publicProfile", { defaultValue: "Public profile" })}
-                subtitle={t("profile.publicProfileSub", {
-                  defaultValue: "View and share your public profile",
-                })}
-                onPress={() => {
-                  if (!user?.id) return;
-                  navigation.navigate("PublicProfile", { userId: user.id });
-                }}
-                theme={theme}
-              />
-              <SettingRow
-                icon={QrCode}
-                title={t("profile.myQrCode", { defaultValue: "My QR code" })}
-                subtitle={t("profile.myQrCodeSub", {
-                  defaultValue: "Let others scan to find your profile",
-                })}
-                onPress={() => setQrModalVisible(true)}
-                theme={theme}
-                last
-              />
-            </View>
+            <GroupLabel
+              title={t("profile.settings", { defaultValue: "Settings" })}
+              theme={theme}
+            />
+
+            <SettingRow
+              icon={Globe}
+              title={t("profile.language")}
+              subtitle={currentLanguageLabel}
+              onPress={() => setLanguageModalVisible(true)}
+              theme={theme}
+            />
+            <SettingRow
+              icon={MessageCircleCheck}
+              title={t("profile.messages", { defaultValue: "Messages" })}
+              subtitle={t("profile.messagesSub", {
+                defaultValue: "Chat with buyers and sellers",
+              })}
+              onPress={() => navigation.navigate("ChatList")}
+              theme={theme}
+            />
+
+            <RowDivider theme={theme} />
+
+            <SettingRow
+              icon={UserIcon}
+              title={t("profile.publicProfile", { defaultValue: "Public profile" })}
+              subtitle={t("profile.publicProfileSub", {
+                defaultValue: "View and share your public profile",
+              })}
+              onPress={() => {
+                if (!user?.id) return;
+                navigation.navigate("PublicProfile", { userId: user.id });
+              }}
+              theme={theme}
+            />
+            <SettingRow
+              icon={QrCode}
+              title={t("profile.myQrCode", { defaultValue: "My QR code" })}
+              subtitle={t("profile.myQrCodeSub", {
+                defaultValue: "Let others scan to find your profile",
+              })}
+              onPress={() => setQrModalVisible(true)}
+              theme={theme}
+            />
           </FadeInUp>
 
           <FadeInUp delay={420} style={styles.section}>
@@ -1941,7 +1999,7 @@ export default function ProfileScreen({ navigation }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Styles (new entries appended at the end)                            */
+/* Styles — fontFamily: font applied to every text style               */
 /* ------------------------------------------------------------------ */
 const styles = StyleSheet.create({
   container: { flex: 1 },
@@ -1960,7 +2018,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  gradBtnText: { color: WHITE, fontSize: 15.5, fontWeight: "800" },
+  gradBtnText: { color: WHITE, fontSize: 15.5, fontWeight: "800", fontFamily: font },
 
   header: {
     position: "absolute",
@@ -1980,12 +2038,14 @@ const styles = StyleSheet.create({
     fontSize: 30,
     fontWeight: "900",
     letterSpacing: -0.9,
+    fontFamily: font,
   },
   welcomeSub: {
     color: ON_HERO_SOFT,
     fontSize: 15,
     fontWeight: "500",
     marginTop: 4,
+    fontFamily: font,
   },
 
   topBar: {
@@ -2023,6 +2083,7 @@ const styles = StyleSheet.create({
     color: ON_HERO,
     fontSize: 17,
     fontWeight: "800",
+    fontFamily: font,
   },
 
   avatarWrap: {
@@ -2043,7 +2104,7 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     elevation: 10,
   },
-  avatarText: { color: WHITE, fontWeight: "900" },
+  avatarText: { color: WHITE, fontWeight: "900", fontFamily: font },
   onlineDot: {
     position: "absolute",
     end: 6,
@@ -2068,7 +2129,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     elevation: 5,
   },
-  // Dim + spinner overlay shown on top of the avatar while uploading
   avatarUploadOverlay: {
     ...StyleSheet.absoluteFillObject,
     borderRadius: AVATAR / 2,
@@ -2079,7 +2139,7 @@ const styles = StyleSheet.create({
 
   sheetBody: { paddingBottom: 40 },
   identity: { alignItems: "center", paddingHorizontal: PAGE_PADDING },
-  cardName: { fontSize: 25, fontWeight: "900", letterSpacing: -0.7 },
+  cardName: { fontSize: 25, fontWeight: "900", letterSpacing: -0.7, fontFamily: font },
   emailRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2087,7 +2147,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
     maxWidth: "92%",
   },
-  cardEmail: { fontSize: 13.5, fontWeight: "500", flexShrink: 1 },
+  cardEmail: { fontSize: 13.5, fontWeight: "500", flexShrink: 1, fontFamily: font },
   cityChip: {
     flexDirection: "row",
     alignItems: "center",
@@ -2097,7 +2157,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 14,
   },
-  cityChipText: { fontSize: 12.5, fontWeight: "700" },
+  cityChipText: { fontSize: 12.5, fontWeight: "700", fontFamily: font },
 
   quickRow: {
     flexDirection: "row",
@@ -2115,7 +2175,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  quickPrimaryText: { color: WHITE, fontSize: 14.5, fontWeight: "800" },
+  quickPrimaryText: { color: WHITE, fontSize: 14.5, fontWeight: "800", fontFamily: font },
   quickSquare: {
     width: 50,
     height: 50,
@@ -2134,8 +2194,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   stat: { flex: 1, alignItems: "center" },
-  statNumber: { fontSize: 25, fontWeight: "900", letterSpacing: -0.6 },
-  statLabel: { fontSize: 12.5, fontWeight: "600", marginTop: 3 },
+  statNumber: { fontSize: 25, fontWeight: "900", letterSpacing: -0.6, fontFamily: font },
+  statLabel: { fontSize: 12.5, fontWeight: "600", marginTop: 3, fontFamily: font },
   statDivider: { width: 1, height: 36 },
 
   section: { marginTop: 28 },
@@ -2147,8 +2207,8 @@ const styles = StyleSheet.create({
   },
   sectionTitleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   sectionBar: { width: 4, height: 20, borderRadius: 2 },
-  sectionTitle: { fontSize: 21, fontWeight: "800", letterSpacing: -0.5 },
-  sectionSubtitle: { fontSize: 13, fontWeight: "500", marginTop: 3 },
+  sectionTitle: { fontSize: 21, fontWeight: "800", letterSpacing: -0.5, fontFamily: font },
+  sectionSubtitle: { fontSize: 13, fontWeight: "500", marginTop: 3, fontFamily: font },
   countPill: {
     minWidth: 34,
     alignItems: "center",
@@ -2156,25 +2216,59 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 14,
   },
-  countText: { fontSize: 13, fontWeight: "800" },
+  countText: { fontSize: 13, fontWeight: "800", fontFamily: font },
 
-  settingRow: {
+  /* ── Account section (Personal info / Settings) ── */
+  accountSection: { marginTop: 22, marginBottom: 6 },
+
+  groupLabel: {
+    textAlign: "center",
+    fontSize: 13.5,
+    fontWeight: "800",
+    letterSpacing: 0.1,
+    marginTop: 26,
+    marginBottom: 6,
+    fontFamily: font,
+  },
+  groupLabelFirst: { marginTop: 4 },
+
+  rowDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginTop: 10,
+    marginBottom: 10,
+  },
+
+  row: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 16,
-    gap: 10,
+    paddingVertical: 14,
+    gap: ROW_GAP,
+    minHeight: 68,
   },
-  settingIcon: {
-    width: 30,
-    height: 30,
+  rowIcon: {
+    width: ROW_ICON_COL,
     alignItems: "flex-start",
     justifyContent: "center",
   },
-  settingText: { flex: 1 },
-  settingTitle: { fontSize: 15, fontWeight: "700" },
-  settingSubtitle: { fontSize: 12.5, fontWeight: "500", marginTop: 2 },
-  valueChip: { borderRadius: 12, paddingHorizontal: 10, paddingVertical: 5 },
-  valueChipText: { fontSize: 12, fontWeight: "800" },
+  rowText: { flex: 1, justifyContent: "center" },
+
+  /* Personal-info rows: small label above, larger value below */
+  infoLabel: { fontSize: 12.5, fontWeight: "600", fontFamily: font },
+  infoValue: {
+    fontSize: 16,
+    fontWeight: "700",
+    marginTop: 3,
+    fontFamily: font,
+  },
+
+  /* Settings rows: title above, small bold subtitle below */
+  settingTitle: { fontSize: 16, fontWeight: "700", fontFamily: font },
+  settingSubtitle: {
+    fontSize: 12.5,
+    fontWeight: "800",
+    marginTop: 3,
+    fontFamily: font,
+  },
 
   tileRow: { paddingHorizontal: PAGE_PADDING, paddingBottom: 4 },
   tile: { borderRadius: 26, overflow: "hidden" },
@@ -2188,12 +2282,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     paddingBottom: 13,
   },
-  tileName: { color: WHITE, fontSize: 14, fontWeight: "700", letterSpacing: -0.2 },
+  tileName: { color: WHITE, fontSize: 14, fontWeight: "700", letterSpacing: -0.2, fontFamily: font },
   tilePrice: {
     color: SKY_SOFT,
     fontSize: 15,
     fontWeight: "900",
     marginTop: 2,
+    fontFamily: font,
   },
   chip: {
     flexDirection: "row",
@@ -2204,13 +2299,14 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   chipGlass: { backgroundColor: "rgba(11,27,58,0.45)" },
-  chipText: { fontSize: 11, fontWeight: "800" },
+  chipText: { fontSize: 11, fontWeight: "800", fontFamily: font },
 
   versionText: {
     textAlign: "center",
     marginTop: 28,
     fontSize: 12,
     fontWeight: "600",
+    fontFamily: font,
   },
 
   skeletonRow: {
@@ -2245,13 +2341,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginBottom: 12,
   },
-  emptyTitle: { fontSize: 16, fontWeight: "800" },
+  emptyTitle: { fontSize: 16, fontWeight: "800", fontFamily: font },
   emptyText: {
     marginTop: 6,
     textAlign: "center",
     fontSize: 13.5,
     lineHeight: 20,
     fontWeight: "500",
+    fontFamily: font,
   },
   emptyCta: { marginTop: 16, alignSelf: "stretch" },
 
@@ -2277,8 +2374,8 @@ const styles = StyleSheet.create({
     gap: 12,
     marginBottom: 12,
   },
-  sheetTitle: { fontSize: 21, fontWeight: "800", letterSpacing: -0.4 },
-  sheetSubtitle: { marginTop: 3, fontSize: 14, fontWeight: "500" },
+  sheetTitle: { fontSize: 21, fontWeight: "800", letterSpacing: -0.4, fontFamily: font },
+  sheetSubtitle: { marginTop: 3, fontSize: 14, fontWeight: "500", fontFamily: font },
   closeButton: {
     width: 36,
     height: 36,
@@ -2317,6 +2414,7 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "800",
     letterSpacing: -0.2,
+    fontFamily: font,
   },
   qrClose: {
     position: "absolute",
@@ -2346,6 +2444,7 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     letterSpacing: -0.4,
     maxWidth: "86%",
+    fontFamily: font,
   },
   qrFrameOuter: { marginTop: 18, padding: 12 },
   qrFrameInner: {
@@ -2360,6 +2459,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
     fontWeight: "500",
+    fontFamily: font,
   },
   qrActions: { width: "100%", paddingHorizontal: 22, marginTop: 18 },
   qrSecondaryBtn: {
@@ -2370,7 +2470,7 @@ const styles = StyleSheet.create({
   },
 
   field: { marginTop: 14 },
-  fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 7 },
+  fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 7, fontFamily: font },
   fieldBox: {
     flexDirection: "row",
     alignItems: "center",
@@ -2380,14 +2480,14 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     paddingHorizontal: 16,
   },
-  fieldInput: { flex: 1, fontSize: 15, fontWeight: "600", height: "100%" },
-  // Inline error text under the field box
+  fieldInput: { flex: 1, fontSize: 15, fontWeight: "600", height: "100%", fontFamily: font },
   fieldError: {
     marginTop: 6,
     marginStart: 4,
     color: RED,
     fontSize: 12,
     fontWeight: "600",
+    fontFamily: font,
   },
 
   saveButton: { marginTop: 26 },
@@ -2397,7 +2497,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginTop: 6,
   },
-  cancelText: { fontSize: 15, fontWeight: "700" },
+  cancelText: { fontSize: 15, fontWeight: "700", fontFamily: font },
 
   languageRow: {
     flexDirection: "row",
@@ -2409,7 +2509,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     marginTop: 10,
   },
-  languageRowText: { fontSize: 16, fontWeight: "700" },
+  languageRowText: { fontSize: 16, fontWeight: "700", fontFamily: font },
   languageCheck: {
     width: 26,
     height: 26,

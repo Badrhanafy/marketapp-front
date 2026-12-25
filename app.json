@@ -4,8 +4,8 @@
     "slug": "marketfrontend",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
-    "scheme": "souma",
+    "icon": "./assets/icon.png",
+    "scheme": "Smouma Market",
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
@@ -15,7 +15,7 @@
       "package": "com.bedro.marketfrontend",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "foregroundImage": "./assets/icon.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
@@ -48,7 +48,8 @@
       "expo-status-bar",
       "expo-audio",
       "expo-localization",
-      "expo-asset"
+      "expo-asset",
+      "@react-native-google-signin/google-signin"
     ],
     "experiments": {
       "reactCompiler": true

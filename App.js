@@ -20,6 +20,7 @@ export default function App() {
     Bolder: require("./assets/fonts/Boldonse-Regular.ttf"),
     font1: require("./assets/fonts/Boldonse-Regular.ttf"),
     font2: require("./assets/fonts/HighlandGothicFLF-Bold.ttf"),
+    gbold: require("./assets/fonts/grotest/SpaceGrotesk-Bold.ttf"),
   });
   if (!fontsLoaded) return null;
   return (

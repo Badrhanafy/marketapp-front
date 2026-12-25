@@ -88,22 +88,41 @@ export default function LoginScreen({ navigation }) {
 }
   };
 
-  const handleGoogle = async () => {
-    try {
-      setGoogleLoading(true);
-      if (typeof loginWithGoogle !== "function") {
-        throw new Error("loginWithGoogle is not implemented in AuthContext");
-      }
-      await loginWithGoogle();
-    } catch (error) {
-      Alert.alert(
-        t("auth.loginFailed"),
-        error.response?.data?.message || t("auth.somethingWentWrong")
-      );
-    } finally {
-      setGoogleLoading(false);
+const handleGoogle = async () => {
+  try {
+    setGoogleLoading(true);
+
+    if (typeof loginWithGoogle !== "function") {
+      throw new Error("loginWithGoogle is not implemented");
     }
-  };
+
+    await loginWithGoogle();
+
+  } catch (error) {
+    if (
+      error.code === "SIGN_IN_CANCELLED" ||
+      error.code === "12501"
+    ) {
+      return;
+    }
+
+    console.log("GOOGLE LOGIN ERROR:", {
+      code: error.code,
+      message: error.message,
+      response: error.response?.data,
+    });
+
+    Alert.alert(
+      t("auth.loginFailed"),
+      error.response?.data?.message ||
+        error.message ||
+        t("auth.somethingWentWrong")
+    );
+
+  } finally {
+    setGoogleLoading(false);
+  }
+};
 
   const renderField = ({ name, value, onChangeText, placeholder, inputProps, trailing }) => {
     const focused = focusedField === name;

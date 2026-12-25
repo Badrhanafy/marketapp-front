@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Dumbbell,
   Flame,
-  Heart,
   Home,
   Map as MapIcon,
   MapPin,
@@ -31,7 +30,6 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   Animated,
-  Easing,
   FlatList,
   I18nManager,
   Image,
@@ -46,6 +44,7 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  Easing, 
   TextInput,
   TouchableOpacity,
   useWindowDimensions,
@@ -68,9 +67,9 @@ import backgroundimage2 from "../../../assets/images/laayoune.jpg";
 import imageSell from "../../../assets/images/merchandiser.jpg";
 
 /* ──────────────────────────────────────────────────────────────
-   Global typography — applied to every Text style
+   Global typography
    ────────────────────────────────────────────────────────────── */
-const FONT = "font2";
+const FONT = "gbold";
 
 /* ──────────────────────────────────────────────────────────────
    Palette
@@ -82,10 +81,8 @@ const SURFACE_DEEP = "#E3E3DF";
 const HAIRLINE     = "#ECECE8";
 
 const LIME         = "#CBF705";
-const LIME_SOFT    = "rgba(203,247,5,0.22)";
 
 const CHARCOAL     = "#1C1D1B";
-const HEART        = "#D6453D";
 
 const INK          = "#161715";
 const INK_SOFT     = "#434540";
@@ -295,49 +292,6 @@ const formatPrice = (v) => Number(v || 0).toLocaleString();
 
 const productKey = (item) => `p-${item.id}`;
 const categoryKey = (item) => `c-${item.id}`;
-
-/* ──────────────────────────────────────────────────────────────
-   Liked-state helpers
-   ────────────────────────────────────────────────────────────── */
-const isLikedOnServer = (product) => {
-  const raw =
-    product?.is_liked ??
-    product?.liked ??
-    product?.is_liked_by_user ??
-    product?.liked_by_me ??
-    product?.user_liked ??
-    product?.liked_by_current_user ??
-    false;
-  return Boolean(raw);
-};
-
-const parseLikeNotification = (n) => {
-  if (!n) return null;
-  const type = String(n.type || "").toLowerCase();
-  const data = n.data || {};
-  const isLike =
-    type === "like" ||
-    type === "product_liked" ||
-    type === "product.like" ||
-    type === "new_like" ||
-    type.includes("like");
-  if (!isLike) return null;
-
-  const productId =
-    n.product_id ??
-    data.product_id ??
-    data.product?.id ??
-    data.likeable_id ??
-    null;
-  if (!productId) return null;
-
-  const liked =
-    data.liked ??
-    data.is_liked ??
-    (data.action === "unlike" ? false : true);
-
-  return { productId: String(productId), liked: Boolean(liked) };
-};
 
 /* ──────────────────────────────────────────────────────────────
    Fast-selling art
@@ -612,94 +566,11 @@ const CategoryChip = memo(function CategoryChip({ item, onPress, label }) {
 });
 
 /* ──────────────────────────────────────────────────────────────
-   Heart button
-   ────────────────────────────────────────────────────────────── */
-const HeartButton = memo(function HeartButton({
-  liked,
-  onToggle,
-  pulseKey,
-  size = 40,
-  heartSize = 18,
-  style,
-}) {
-  const scale = useRef(new Animated.Value(1)).current;
-  const lastPulseKey = useRef(null);
-
-  const handlePress = useCallback(
-    (e) => {
-      e?.stopPropagation?.();
-      Animated.sequence([
-        Animated.timing(scale, {
-          toValue: 1.25,
-          duration: 120,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.spring(scale, {
-          toValue: 1,
-          friction: 4,
-          tension: 80,
-          useNativeDriver: true,
-        }),
-      ]).start();
-      onToggle?.();
-    },
-    [scale, onToggle]
-  );
-
-  useEffect(() => {
-    if (!pulseKey || pulseKey === lastPulseKey.current) return;
-    lastPulseKey.current = pulseKey;
-    Animated.sequence([
-      Animated.timing(scale, {
-        toValue: 1.35,
-        duration: 180,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
-      Animated.spring(scale, {
-        toValue: 1,
-        friction: 4,
-        tension: 70,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [pulseKey, scale]);
-
-  return (
-    <TouchableOpacity
-      activeOpacity={0.8}
-      onPress={handlePress}
-      hitSlop={8}
-      style={[
-        styles.heartBtn,
-        { width: size, height: size, borderRadius: size / 2 },
-        style,
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel={liked ? "Unlike" : "Like"}
-    >
-      <Animated.View style={{ transform: [{ scale }] }}>
-        <Heart
-          size={heartSize}
-          color={liked ? HEART : INK}
-          fill={liked ? HEART : "transparent"}
-          strokeWidth={2}
-        />
-      </Animated.View>
-    </TouchableOpacity>
-  );
-});
-
-/* ──────────────────────────────────────────────────────────────
-   Product card (rail)
+   Product card (rail) — no like button
    ────────────────────────────────────────────────────────────── */
 const ProductCard = memo(function ProductCard({
   item,
   onPress,
-  onToggleLike,
-  liked,
-  pulseKey,
   width,
   currency,
   cityFallback,
@@ -742,15 +613,6 @@ const ProductCard = memo(function ProductCard({
           </View>
         ) : null}
 
-        <HeartButton
-          liked={liked}
-          pulseKey={pulseKey}
-          onToggle={() => onToggleLike?.(item)}
-          size={34}
-          heartSize={16}
-          style={styles.cardHeart}
-        />
-
         <View style={styles.cardGo} pointerEvents="none">
           <ArrowUpRight size={15} color={INK} strokeWidth={2.6} style={styles.rtlFlip} />
         </View>
@@ -787,14 +649,11 @@ const ProductCard = memo(function ProductCard({
 });
 
 /* ──────────────────────────────────────────────────────────────
-   Just Added card
+   Just Added card — no like button
    ────────────────────────────────────────────────────────────── */
 const JustAddedCard = memo(function JustAddedCard({
   item,
   onPress,
-  onToggleLike,
-  liked,
-  pulseKey,
   width,
   currency,
   cityFallback,
@@ -882,15 +741,6 @@ const JustAddedCard = memo(function JustAddedCard({
             </View>
           ) : null}
         </View>
-
-        <HeartButton
-          liked={liked}
-          pulseKey={pulseKey}
-          onToggle={() => onToggleLike?.(item)}
-          size={40}
-          heartSize={18}
-          style={styles.jaHeart}
-        />
 
         {images.length > 1 ? (
           <View style={styles.jaDots} pointerEvents="none">
@@ -1017,7 +867,7 @@ const FeaturedDeal = memo(function FeaturedDeal({
 });
 
 /* ──────────────────────────────────────────────────────────────
-   Sell block — modern, image-backed with gradient overlay
+   Sell block — image-backed with gradient overlay
    ────────────────────────────────────────────────────────────── */
 const SellBlock = memo(function SellBlock({
   title,
@@ -1065,7 +915,6 @@ const SellBlock = memo(function SellBlock({
           style={styles.sellBg}
           resizeMode="cover"
         >
-          {/* Dark overlay for legibility */}
           <LinearGradient
             colors={[
               "rgba(12,13,11,0.35)",
@@ -1077,7 +926,6 @@ const SellBlock = memo(function SellBlock({
             pointerEvents="none"
           />
 
-          {/* Subtle lime glow on the top-right corner */}
           <LinearGradient
             colors={["rgba(203,247,5,0.22)", "rgba(203,247,5,0)"]}
             start={{ x: 1, y: 0 }}
@@ -1087,7 +935,6 @@ const SellBlock = memo(function SellBlock({
           />
 
           <View style={[styles.sellInner, pressed && styles.sellInnerPressed]}>
-            {/* Eyebrow — no icon, just a clean label + lime dot */}
             <View style={styles.sellEyebrow}>
               <View style={styles.sellEyebrowDot} />
               <Text style={styles.sellEyebrowText}>
@@ -1181,7 +1028,7 @@ const CategoryRailSkeleton = memo(function CategoryRailSkeleton({ metrics, pad }
 const RailSeparator = () => <View style={styles.railSeparator} />;
 
 /* ──────────────────────────────────────────────────────────────
-   Product rail
+   Product rail — no like props
    ────────────────────────────────────────────────────────────── */
 const ProductRail = memo(function ProductRail({
   title,
@@ -1190,8 +1037,6 @@ const ProductRail = memo(function ProductRail({
   loading,
   onSeeAll,
   onOpen,
-  onToggleLike,
-  likedMap,
   t,
   cardW,
   pad,
@@ -1204,23 +1049,16 @@ const ProductRail = memo(function ProductRail({
   const step = cardW + RAIL_GAP;
 
   const renderItem = useCallback(
-    ({ item }) => {
-      const id = String(item.id);
-      const entry = likedMap?.get(id);
-      return (
-        <ProductCard
-          item={item}
-          onPress={onOpen}
-          onToggleLike={onToggleLike}
-          liked={entry ? entry.liked : isLikedOnServer(item)}
-          pulseKey={entry?.pulseKey}
-          width={cardW}
-          currency={currency}
-          cityFallback={cityFallback}
-        />
-      );
-    },
-    [onOpen, onToggleLike, likedMap, cardW, currency, cityFallback]
+    ({ item }) => (
+      <ProductCard
+        item={item}
+        onPress={onOpen}
+        width={cardW}
+        currency={currency}
+        cityFallback={cityFallback}
+      />
+    ),
+    [onOpen, cardW, currency, cityFallback]
   );
 
   if (!loading && data.length === 0 && !header) return null;
@@ -1781,8 +1619,8 @@ const StickyBar = memo(function StickyBar({
    ================================================================== */
 export default function HomeScreen({ navigation }) {
   const { t } = useTranslation();
-  const { user, token } = useAuth();
-  const { unreadCount, latestNotification, refresh: refreshNotifications } =
+  const { user } = useAuth();
+  const { unreadCount, refresh: refreshNotifications } =
     useNotifications() || {};
   const insets = useSafeAreaInsets();
   const m = useMetrics();
@@ -1833,28 +1671,12 @@ export default function HomeScreen({ navigation }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
 
-  const [likedMap, setLikedMap] = useState(() => new Map());
-  const pendingLikeRef = useRef(new Set());
-
   const fetchProducts = useCallback(async () => {
     try {
       setLoading(true);
       const res = await api.get("/products");
       const list = res.data.products?.data || res.data.data || [];
       setProducts(list);
-
-      setLikedMap((prev) => {
-        const next = new Map(prev);
-        list.forEach((p) => {
-          const id = String(p.id);
-          const existing = next.get(id);
-          next.set(id, {
-            liked: isLikedOnServer(p),
-            pulseKey: existing?.pulseKey ?? null,
-          });
-        });
-        return next;
-      });
     } catch (err) {
       console.log("HOME PRODUCTS ERROR:", err.response?.data || err.message);
     } finally {
@@ -1922,7 +1744,7 @@ export default function HomeScreen({ navigation }) {
     (id) => navigation.navigate("ProductDetails", { productId: id }),
     [navigation]
   );
-  const goExplore = useCallback(() => navigation.navigate("products"), [navigation]);
+  const goExplore = useCallback(() => navigation.navigate("Products"), [navigation]);
   const goNearby = useCallback(() => navigation.navigate("Nearby"), [navigation]);
   const goPostAd = useCallback(() => navigation.navigate("PostAd"), [navigation]);
   const goNotifications = useCallback(
@@ -2006,62 +1828,6 @@ export default function HomeScreen({ navigation }) {
   const pauseSlider = useCallback(() => sliderRef.current?.pause(), []);
   const resumeSlider = useCallback(() => sliderRef.current?.resume(), []);
 
-  const handleToggleLike = useCallback(
-    async (product) => {
-      if (!user?.id || !token) return;
-      const id = String(product.id);
-      if (pendingLikeRef.current.has(id)) return;
-
-      const prev = likedMap.get(id) || {
-        liked: isLikedOnServer(product),
-        pulseKey: null,
-      };
-      const nextLiked = !prev.liked;
-
-      pendingLikeRef.current.add(id);
-      setLikedMap((prevMap) => {
-        const next = new Map(prevMap);
-        next.set(id, { ...prev, liked: nextLiked });
-        return next;
-      });
-
-      try {
-        await api.post(`/products/${id}/like`, { liked: nextLiked });
-      } catch (err) {
-        setLikedMap((prevMap) => {
-          const next = new Map(prevMap);
-          next.set(id, prev);
-          return next;
-        });
-        console.log(
-          "LIKE TOGGLE ERROR:",
-          err?.response?.data || err?.message || err
-        );
-      } finally {
-        pendingLikeRef.current.delete(id);
-      }
-    },
-    [likedMap, token, user?.id]
-  );
-
-  useEffect(() => {
-    if (!latestNotification) return;
-    const parsed = parseLikeNotification(latestNotification);
-    if (!parsed) return;
-    const { productId, liked } = parsed;
-    if (pendingLikeRef.current.has(productId)) return;
-
-    setLikedMap((prev) => {
-      const next = new Map(prev);
-      const current = next.get(productId) || { liked: false, pulseKey: null };
-      next.set(productId, {
-        liked: liked || current.liked,
-        pulseKey: liked ? `rt-${Date.now()}` : current.pulseKey,
-      });
-      return next;
-    });
-  }, [latestNotification]);
-
   const avatarUrl = user?.avatar_url || user?.avatar || user?.photo || null;
   const initial = (user?.name || "?").trim().charAt(0).toUpperCase();
   const userCity = toText(user?.city);
@@ -2144,8 +1910,6 @@ export default function HomeScreen({ navigation }) {
             loading={loading}
             onSeeAll={goExplore}
             onOpen={openProduct}
-            onToggleLike={handleToggleLike}
-            likedMap={likedMap}
             t={t}
             cardW={m.cardW}
             pad={m.pad}
@@ -2160,8 +1924,6 @@ export default function HomeScreen({ navigation }) {
             loading={false}
             onSeeAll={goExplore}
             onOpen={openProduct}
-            onToggleLike={handleToggleLike}
-            likedMap={likedMap}
             t={t}
             cardW={m.cardW}
             pad={m.pad}
@@ -2208,24 +1970,17 @@ export default function HomeScreen({ navigation }) {
                 <JustAddedSkeleton width={m.jaW} pad={m.pad} />
               ) : (
                 <View style={[styles.jaList, { paddingHorizontal: m.pad }]}>
-                  {newest.map((item) => {
-                    const id = String(item.id);
-                    const entry = likedMap.get(id);
-                    return (
-                      <JustAddedCard
-                        key={productKey(item)}
-                        item={item}
-                        onPress={openProduct}
-                        onToggleLike={handleToggleLike}
-                        liked={entry ? entry.liked : isLikedOnServer(item)}
-                        pulseKey={entry?.pulseKey}
-                        width={m.jaW}
-                        currency={currency}
-                        cityFallback={cityFallback}
-                        newLabel={newLabel}
-                      />
-                    );
-                  })}
+                  {newest.map((item) => (
+                    <JustAddedCard
+                      key={productKey(item)}
+                      item={item}
+                      onPress={openProduct}
+                      width={m.jaW}
+                      currency={currency}
+                      cityFallback={cityFallback}
+                      newLabel={newLabel}
+                    />
+                  ))}
 
                   <TouchableOpacity
                     activeOpacity={0.88}
@@ -2662,12 +2417,6 @@ const styles = StyleSheet.create({
     letterSpacing: 0.2,
     fontFamily: FONT,
   },
-  cardHeart: {
-    position: "absolute",
-    top: 10,
-    end: 10,
-    backgroundColor: "rgba(255,255,255,0.95)",
-  },
   cardGo: {
     position: "absolute",
     end: 10,
@@ -2783,7 +2532,7 @@ const styles = StyleSheet.create({
   },
   featuredCtaText: { fontSize: 13.5, fontWeight: "800", color: INK, fontFamily: FONT },
 
-  /* ───────────── Sell block (modern) ───────────── */
+  /* ───────────── Sell block ───────────── */
   sellWrap: { marginTop: SECTION_GAP },
   sellCard: {
     borderRadius: 26,
@@ -2804,7 +2553,6 @@ const styles = StyleSheet.create({
     opacity: 0.96,
   },
 
-  /* Eyebrow — clean label, no icon */
   sellEyebrow: {
     alignSelf: "flex-start",
     flexDirection: "row",
@@ -2889,7 +2637,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 14,
     start: 14,
-    end: 64,
+    end: 14,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -2915,16 +2663,6 @@ const styles = StyleSheet.create({
     fontFamily: FONT,
   },
 
-  heartBtn: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  jaHeart: {
-    position: "absolute",
-    top: 12,
-    end: 12,
-    backgroundColor: "rgba(255,255,255,0.95)",
-  },
   jaDots: {
     position: "absolute",
     bottom: 14,

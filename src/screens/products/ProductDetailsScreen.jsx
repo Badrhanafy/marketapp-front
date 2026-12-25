@@ -1151,7 +1151,7 @@ export default function ProductDetailsScreen({ route, navigation }) {
                 <View style={styles.sellerAvatar}>
                   {product.user?.avatar ? (
                     <Image
-                      source={{ uri: product.user.avatar }}
+                      source={{ uri: `http://192.168.1.33:8000/storage/${product.user.avatar}` }}
                       style={styles.sellerAvatarImg}
                     />
                   ) : (

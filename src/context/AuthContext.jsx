@@ -5,6 +5,10 @@ import React, {
   useState,
 } from "react";
 
+
+import { GoogleSignin } from "@react-native-google-signin/google-signin";
+import { googleLogin as googleLoginApi } from "../api/auth";
+
 import {
   login as loginApi,
   register as registerApi,
@@ -29,7 +33,44 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
+GoogleSignin.configure({
+  webClientId:
+    "391894346267-379amr1i7ul0upupp3hchddtbm8vl7nr.apps.googleusercontent.com",
+});
+const loginWithGoogle = async () => {
+  try {
+    await GoogleSignin.hasPlayServices({
+      showPlayServicesUpdateDialog: true,
+    });
 
+    await GoogleSignin.signOut();
+
+    const result = await GoogleSignin.signIn();
+
+    const idToken = result.data?.idToken;
+
+    if (!idToken) {
+      throw new Error("Google ID Token not found.");
+    }
+
+    const data = await googleLoginApi(idToken);
+
+    await saveToken(data.token);
+
+    setToken(data.token);
+    setUser(data.user);
+
+    return data;
+
+  } catch (error) {
+    console.log(
+      "❌ GOOGLE LOGIN ERROR:",
+      error.response?.data || error.message || error
+    );
+
+    throw error;
+  }
+};
   /*
   |--------------------------------------------------------------------------
   | Login
@@ -180,6 +221,7 @@ useEffect(() => {
         user,
         token,
         loading,
+        loginWithGoogle,
         login,
         register,
         logout,
