@@ -1,8 +1,8 @@
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { NavigationContainer } from "@react-navigation/native";
 import { navigationRef } from "./RootNavigation";
-
+import * as Notifications from "expo-notifications";
 
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 
@@ -32,11 +32,10 @@ const Stack = createNativeStackNavigator();
 
 export { navigationRef };
 // Deep Linking configuration
+// Deep Linking configuration
 const linking = {
   prefixes: [
     "souma://",
-    "https://192.168.8.28.com",
-    "https://www.192.168.8.28.com",
   ],
   config: {
     screens: {
@@ -44,6 +43,13 @@ const linking = {
         path: "u/:userId",
         parse: {
           userId: (userId) => String(userId),
+        },
+      },
+
+      ProductDetails: {
+        path: "product/:productId",
+        parse: {
+          productId: (productId) => String(productId),
         },
       },
     },
@@ -114,6 +120,93 @@ const AppStack = () => {
 
 export default function AppNavigator() {
   const { user, loading } = useAuth();
+const [pendingNotification, setPendingNotification] = useState(null);
+const [navigationReady, setNavigationReady] = useState(false);
+const handledResponses = useRef(new Set());
+
+
+useEffect(() => {
+  const handleNotificationResponse = (response) => {
+    const notification = response?.notification;
+    const data = notification?.request?.content?.data;
+
+    if (!data) return;
+
+    const responseId =
+      notification.request.identifier ||
+      JSON.stringify(data);
+
+    // Prevent handling the same notification twice
+    if (handledResponses.current.has(responseId)) {
+      return;
+    }
+
+    handledResponses.current.add(responseId);
+
+console.log("🔔 Notification tapped:", data);
+
+setPendingNotification({
+  ...data,
+  _responseId: responseId,
+});
+  };
+
+  // Listen when user taps a notification
+  const subscription =
+    Notifications.addNotificationResponseReceivedListener(
+      handleNotificationResponse
+    );
+
+  // Check if app was opened from a notification
+  Notifications.getLastNotificationResponseAsync()
+    .then((response) => {
+      if (response) {
+        handleNotificationResponse(response);
+      }
+    })
+    .catch((error) => {
+      console.log("Notification response error:", error);
+    });
+
+  return () => {
+    subscription.remove();
+  };
+}, []);
+
+useEffect(() => {
+  if (loading || !user || !pendingNotification) {
+    return;
+  }
+
+  if (!navigationReady || !navigationRef.isReady()) {
+  return;
+}
+
+  const type = String(
+    pendingNotification.type || ""
+  ).toLowerCase();
+
+  const productId =
+    pendingNotification.product_id ??
+    pendingNotification.product?.id;
+
+  if (
+    productId &&
+    (type.includes("like") ||
+      pendingNotification.screen === "ProductDetails")
+  ) {
+    console.log("➡️ Navigating to ProductDetails:", productId);
+
+    navigationRef.navigate("ProductDetails", {
+      productId: String(productId),
+    });
+
+    setPendingNotification(null);
+    Notifications.clearLastNotificationResponseAsync().catch(
+  (error) => console.log("Clear notification response error:", error)
+);
+  }
+}, [user, loading, pendingNotification,navigationReady]);
 
   if (loading) {
     return null;
@@ -123,6 +216,7 @@ export default function AppNavigator() {
     <NavigationContainer
       ref={navigationRef}
       linking={linking}
+       onReady={() => setNavigationReady(true)}
     >
       {user ? <AppStack /> : <AuthStack />}
 
