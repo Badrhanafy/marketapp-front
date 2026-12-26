@@ -179,13 +179,43 @@ useEffect(() => {
   }
 
   if (!navigationReady || !navigationRef.isReady()) {
-  return;
-}
+    return;
+  }
 
   const type = String(
     pendingNotification.type || ""
   ).toLowerCase();
 
+  // CHAT MESSAGE
+  if (type === "chat_message") {
+    const conversationId =
+      pendingNotification.conversation_id;
+
+    if (!conversationId) {
+      console.log("❌ Missing conversation_id");
+      return;
+    }
+
+    console.log(
+      "➡️ Navigating to Chat:",
+      conversationId
+    );
+
+    navigationRef.navigate("Chat", {
+      conversationId: String(conversationId),
+    });
+
+    setPendingNotification(null);
+
+    Notifications.clearLastNotificationResponseAsync().catch(
+      (error) =>
+        console.log("Clear notification response error:", error)
+    );
+
+    return;
+  }
+
+  // PRODUCT LIKE
   const productId =
     pendingNotification.product_id ??
     pendingNotification.product?.id;
@@ -195,18 +225,23 @@ useEffect(() => {
     (type.includes("like") ||
       pendingNotification.screen === "ProductDetails")
   ) {
-    console.log("➡️ Navigating to ProductDetails:", productId);
+    console.log(
+      "➡️ Navigating to ProductDetails:",
+      productId
+    );
 
     navigationRef.navigate("ProductDetails", {
       productId: String(productId),
     });
 
     setPendingNotification(null);
+
     Notifications.clearLastNotificationResponseAsync().catch(
-  (error) => console.log("Clear notification response error:", error)
-);
+      (error) =>
+        console.log("Clear notification response error:", error)
+    );
   }
-}, [user, loading, pendingNotification,navigationReady]);
+}, [user, loading, pendingNotification, navigationReady]);
 
   if (loading) {
     return null;
